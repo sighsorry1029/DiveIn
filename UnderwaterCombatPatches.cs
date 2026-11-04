@@ -65,7 +65,7 @@ internal static class UnderwaterCombatPatches
                && !player.InDodge()
                && !HasEquippedBlocker(player)
                && HasHiddenBlocker(player)
-               && !HasWaterRestrictedHiddenBlocker(player)
+               && !WaterEquipmentPatches.HasWaterRestrictedHiddenItem(player)
                && PathOfValheimanCompat.CanRestoreHiddenItems(player);
     }
 
@@ -74,12 +74,6 @@ internal static class UnderwaterCombatPatches
         return PlayerDiveUtils.TryGetUnderwaterLocalDiver(player, out _)
                && player.IsBlocking()
                && PathOfValheimanCompat.CanUseBlockInput(player);
-    }
-
-    private static bool HasWaterRestrictedHiddenBlocker(Player player)
-    {
-        return IsWaterRestrictedHiddenBlocker(GameAccess.HiddenRightItem(player)) ||
-               IsWaterRestrictedHiddenBlocker(GameAccess.HiddenLeftItem(player));
     }
 
     private static bool HasHiddenBlocker(Player player)
@@ -92,11 +86,6 @@ internal static class UnderwaterCombatPatches
     {
         return IsBlockableItem(player.LeftItem) ||
                IsBlockableItem(player.RightItem);
-    }
-
-    private static bool IsWaterRestrictedHiddenBlocker(ItemDrop.ItemData? item)
-    {
-        return IsBlockableItem(item) && WaterEquipmentPatches.IsWaterRestrictedItem(item);
     }
 
     private static bool IsBlockableItem(ItemDrop.ItemData? item)

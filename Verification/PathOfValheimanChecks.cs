@@ -552,6 +552,23 @@ internal static class PathOfValheimanChecks
             AccessTools.Field(playerType, "m_hiddenRightItem").SetValue(_localPlayer, right);
             AccessTools.Field(playerType, "m_hiddenLeftItem").SetValue(_localPlayer, left);
         }
+        Type equipment = compat.Assembly.GetType("ServerSyncModTemplate.WaterEquipmentPatches", true)!;
+        Type combat = compat.Assembly.GetType("ServerSyncModTemplate.UnderwaterCombatPatches", true)!;
+        MethodInfo pairCheck = Method(equipment, "HasWaterRestrictedHiddenItem");
+        foreach (var guard in new[] { Method(equipment, "CanForceShowHiddenHandItems"), Method(combat, "CanForceShowHiddenBlocker") })
+            if (!PatchProcessor.GetOriginalInstructions(guard).Any(i => i.Calls(pairCheck)))
+                throw new Exception("Hidden item restoration lost the shared item-pair check: " + guard.Name);
+        _blacklistedItem = armor; // Non-blockable partner of a blockable item must also prevent restoration.
+        foreach (var (right, left) in new[] { (armor, melee), (melee, armor) })
+        {
+            Hands(right, left);
+            if (!(bool)pairCheck.Invoke(null, [_localPlayer])!
+                || !ReferenceEquals(AccessTools.Field(playerType, "m_hiddenRightItem").GetValue(_localPlayer), right)
+                || !ReferenceEquals(AccessTools.Field(playerType, "m_hiddenLeftItem").GetValue(_localPlayer), left))
+                throw new Exception("Mixed hidden pair was accepted or its references were changed.");
+        }
+        Hands(null, melee);
+        if ((bool)pairCheck.Invoke(null, [_localPlayer])!) throw new Exception("Null hidden slot blocked an allowed partner.");
         foreach (bool gate in new[] { false, true })
             foreach (bool restricted in new[] { false, true })
             {

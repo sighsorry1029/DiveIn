@@ -22,10 +22,18 @@ public partial class ServerSyncModTemplatePlugin
         Off
     }
 
+    public enum WaterEquipmentMode
+    {
+        Blacklist,
+        Whitelist
+    }
+
     internal const float DefaultUnderwaterDarknessFactor = 0.5f;
     internal const float DefaultUnderwaterVisibilityFalloff = 0.25f;
 
+    internal static ConfigEntry<WaterEquipmentMode> _waterEquipmentMode = null!;
     internal static ConfigEntry<string> _waterEquipmentBlacklist = null!;
+    internal static ConfigEntry<string> _waterEquipmentWhitelist = null!;
     internal static ConfigEntry<float> _surfaceStaminaRegenRateMultiplier = null!;
     internal static ConfigEntry<float> _midwaterStaminaRegenRateMultiplier = null!;
     internal static ConfigEntry<float> _surfaceEitrRegenRateMultiplier = null!;
@@ -70,14 +78,30 @@ public partial class ServerSyncModTemplatePlugin
 
     private void InitializePlayerDiveConfig()
     {
+        _waterEquipmentMode = config(
+            "2 - Player Diving",
+            "Water Equipment Mode",
+            WaterEquipmentMode.Blacklist,
+            new ConfigDescription(
+                "Select which list controls swimming equipment exceptions. Blacklist: all except listed items. Whitelist: only listed items. Switching modes preserves both lists. Other equipment requirements still apply.",
+                null,
+                new ConfigurationManagerAttributes { Order = 101 }));
         _waterEquipmentBlacklist = config(
             "2 - Player Diving",
             "Water Equipment Blacklist",
             "",
             new ConfigDescription(
-                "Comma-separated item prefab names that keep their own vanilla water restriction. Listed armor and accessories do not hide unrelated hand equipment. A listed hand item still uses vanilla hand-item hiding, which can stow both hands. Example: BowFineWood,ShieldBronzeBuckler.",
+                "Blacklist mode only. Comma-separated item prefab names that keep their swimming restriction. Empty: no items restricted by this list. A restricted hand item can stow both hands; armor and accessories do not hide unrelated hand equipment. Example: BowFineWood,ShieldBronzeBuckler.",
                 null,
                 new ConfigurationManagerAttributes { Order = 100 }));
+        _waterEquipmentWhitelist = config(
+            "2 - Player Diving",
+            "Water Equipment Whitelist",
+            "",
+            new ConfigDescription(
+                "Whitelist mode only. Comma-separated item prefab names eligible for DiveIn's swimming equipment exception. Empty: no equipment exceptions. Example: Hammer,Hoe.",
+                null,
+                new ConfigurationManagerAttributes { Order = 99 }));
         _surfaceStaminaRegenRateMultiplier = config(
             "3 - Regen Rate",
             "Surface Stamina Regen Rate",

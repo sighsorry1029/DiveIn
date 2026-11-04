@@ -11,9 +11,8 @@ namespace ServerSyncModTemplate;
 [HarmonyPatch]
 internal static class WaterEquipmentPatches
 {
-    private static readonly object BlacklistLock = new();
-    private static string _lastBlacklistRaw = string.Empty;
-    private static HashSet<string> _blacklist = new(StringComparer.OrdinalIgnoreCase);
+    // Publish the text and parsed names together; only the selected list needs parsing.
+    private static volatile Tuple<string, HashSet<string>>? _cachedEquipmentList;
 
     private static readonly CodeMatch[] SwimmingRestrictionPattern =
     {
@@ -116,8 +115,7 @@ internal static class WaterEquipmentPatches
                && player.RightItem == null
                && player.LeftItem == null
                && (GameAccess.HiddenRightItem(player) != null || GameAccess.HiddenLeftItem(player) != null)
-               && !IsWaterRestrictedItem(GameAccess.HiddenRightItem(player))
-               && !IsWaterRestrictedItem(GameAccess.HiddenLeftItem(player))
+               && !HasWaterRestrictedHiddenItem(player)
                && PathOfValheimanCompat.CanRestoreHiddenItems(player);
     }
 
@@ -138,51 +136,56 @@ internal static class WaterEquipmentPatches
 
     internal static bool IsWaterRestrictedItem(ItemDrop.ItemData? item)
     {
-        if (item == null || item.m_dropPrefab == null)
+        if (item == null)
         {
             return false;
         }
 
-        RefreshBlacklistIfNeeded();
-        if (_blacklist.Count == 0)
+        var mode = ServerSyncModTemplatePlugin._waterEquipmentMode?.Value ?? ServerSyncModTemplatePlugin.WaterEquipmentMode.Blacklist;
+        bool whitelist = mode == ServerSyncModTemplatePlugin.WaterEquipmentMode.Whitelist;
+        if (!whitelist && mode != ServerSyncModTemplatePlugin.WaterEquipmentMode.Blacklist)
         {
-            return false;
+            return true; // An unknown mode must not grant an equipment exception.
         }
 
-        string prefabName = Utils.GetPrefabName(item.m_dropPrefab);
-        return !string.IsNullOrEmpty(prefabName) && _blacklist.Contains(prefabName);
+        string raw = (whitelist
+            ? ServerSyncModTemplatePlugin._waterEquipmentWhitelist
+            : ServerSyncModTemplatePlugin._waterEquipmentBlacklist)?.Value ?? string.Empty;
+        if (raw.Length == 0) return whitelist;
+        HashSet<string> items = GetEquipmentList(raw);
+        if (items.Count == 0) return whitelist;
+
+        string? prefabName = GetEquipmentPrefabName(item);
+        bool listed = prefabName != null && items.Contains(prefabName);
+        return whitelist ? !listed : listed;
     }
+
+    private static string? GetEquipmentPrefabName(ItemDrop.ItemData item) =>
+        item.m_dropPrefab == null ? null : Utils.GetPrefabName(item.m_dropPrefab);
+
+    internal static bool HasWaterRestrictedHiddenItem(Humanoid humanoid) =>
+        IsWaterRestrictedItem(GameAccess.HiddenRightItem(humanoid)) || IsWaterRestrictedItem(GameAccess.HiddenLeftItem(humanoid));
 
     internal static bool HasWaterRestrictedHandItem(Humanoid humanoid)
     {
         return IsWaterRestrictedItem(humanoid.RightItem)
-               || IsWaterRestrictedItem(GameAccess.HiddenRightItem(humanoid))
                || IsWaterRestrictedItem(humanoid.LeftItem)
-               || IsWaterRestrictedItem(GameAccess.HiddenLeftItem(humanoid));
+               || HasWaterRestrictedHiddenItem(humanoid);
     }
 
-    private static void RefreshBlacklistIfNeeded()
+    private static HashSet<string> GetEquipmentList(string raw)
     {
-        string raw = ServerSyncModTemplatePlugin._waterEquipmentBlacklist?.Value ?? string.Empty;
-        if (string.Equals(raw, _lastBlacklistRaw, StringComparison.Ordinal))
+        var cached = _cachedEquipmentList;
+        if (cached == null || !string.Equals(raw, cached.Item1, StringComparison.Ordinal))
         {
-            return;
-        }
-
-        lock (BlacklistLock)
-        {
-            if (string.Equals(raw, _lastBlacklistRaw, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _blacklist = raw
+            var items = raw
                 .Split(new[] { ',', ';', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries)
                 .Select(entry => entry.Trim())
                 .Where(entry => entry.Length > 0)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            _lastBlacklistRaw = raw;
+            _cachedEquipmentList = cached = Tuple.Create(raw, items);
         }
+        return cached.Item2;
     }
 
     private static IEnumerable<CodeInstruction> InsertWaterEquipmentBypass(

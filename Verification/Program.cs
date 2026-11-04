@@ -124,6 +124,7 @@ foreach (string name in new[] { "Humanoid.UpdateEquipment", "Humanoid.EquipItem"
     Console.WriteLine($"PASS: {name} swimming/ground branches share a target; insertion index {cursor.Pos}.");
 }
 CheckSwimHud(mod);
+WaterEquipmentChecks.Run(mod, equipment);
 CheckWaterSurfaceScope(module);
 PathOfValheimanChecks.Run(mod, module, args.Length == 4 ? Path.GetFullPath(args[3]) : null);
 Console.WriteLine("Compatibility checks passed. Gameplay, Unity callbacks, rendering and multiplayer remain in-game checks.");
@@ -230,4 +231,115 @@ static void CheckSwimHud(Assembly mod)
         Directory.Delete(tempDirectory);
     }
     Console.WriteLine("PASS: 20 persisted HUD config cases: migration, new-key precedence, default, retired-key removal, unrelated values, no premature save and reload.");
+}
+
+// Supply real BepInEx entries without initializing the plugin/ServerSync in a non-Unity process.
+internal static class WaterEquipmentChecks
+{
+    private static readonly Dictionary<string, ConfigEntryBase> Entries = new();
+    private static readonly Dictionary<object, string> Prefabs = new(ReferenceEqualityComparer.Instance);
+    private static int _nameReads;
+
+    internal static void Run(Assembly mod, Type equipment)
+    {
+        const string section = "2 - Player Diving";
+        const string oldList = "BowFineWood,SwordIron";
+        string path = Path.Combine(Path.GetTempPath(), $"DiveIn-EquipmentChecks-{Guid.NewGuid():N}.cfg");
+        var isolation = new Harmony("DiveIn.Verification.EquipmentLists");
+        try
+        {
+            File.WriteAllText(path, $"[{section}]\nWater Equipment Blacklist = {oldList}\n");
+            var cfg = new ConfigFile(path, false) { SaveOnConfigSet = false };
+            var modeType = mod.GetType("ServerSyncModTemplate.ServerSyncModTemplatePlugin+WaterEquipmentMode", true)!;
+            var bind = typeof(ConfigFile).GetMethods().Single(m => m.Name == "Bind" && m.IsGenericMethod
+                && m.GetParameters().Length == 3 && m.GetParameters()[0].ParameterType == typeof(ConfigDefinition));
+            var mode = (ConfigEntryBase)bind.MakeGenericMethod(modeType).Invoke(cfg,
+                [new ConfigDefinition(section, "Water Equipment Mode"), Enum.Parse(modeType, "Blacklist"), null])!;
+            var blacklist = cfg.Bind(section, "Water Equipment Blacklist", "");
+            var whitelist = cfg.Bind(section, "Water Equipment Whitelist", "");
+            Entries["_waterEquipmentMode"] = mode;
+            Entries["_waterEquipmentBlacklist"] = blacklist;
+            Entries["_waterEquipmentWhitelist"] = whitelist;
+
+            var restrict = AccessTools.DeclaredMethod(equipment, "IsWaterRestrictedItem");
+            isolation.Patch(AccessTools.DeclaredMethod(equipment, "GetEquipmentPrefabName"),
+                prefix: new HarmonyMethod(typeof(WaterEquipmentChecks), nameof(ReadPrefab)));
+            isolation.Patch(restrict, transpiler: new HarmonyMethod(typeof(WaterEquipmentChecks), nameof(IsolateConfigReads)));
+            Type itemType = restrict.GetParameters()[0].ParameterType;
+            object bow = RuntimeHelpers.GetUninitializedObject(itemType);
+            object hoe = RuntimeHelpers.GetUninitializedObject(itemType);
+            object unknown = RuntimeHelpers.GetUninitializedObject(itemType);
+            Prefabs.Add(bow, "BowFineWood");
+            Prefabs.Add(hoe, "Hoe");
+            int cases = 0;
+            void Check(object? item, bool restricted)
+            {
+                if (!Equals(restrict.Invoke(null, [item]), restricted))
+                    throw new Exception($"Water equipment case {cases + 1} failed: {mode.BoxedValue}, " +
+                        $"{(item == null ? "<empty slot>" : Prefabs.GetValueOrDefault(item, "<unknown prefab>"))}, expected restricted={restricted}.");
+                cases++;
+            }
+
+            Check(bow, true); Check(hoe, false); Check(unknown, false); Check(null, false);
+            whitelist.Value = " hOe ; Hammer,\tBowFineWood\r\nHoe ";
+            Check(hoe, false);                       // Editing inactive whitelist has no effect.
+            mode.SetSerializedValue("Whitelist");
+            Check(hoe, false); Check(bow, false);    // Case-insensitive, overlap allowed in this mode.
+            Check(unknown, true); Check(null, false);
+            whitelist.Value = "";
+            _nameReads = 0;
+            Check(bow, true); Check(unknown, true); Check(null, false);
+            if (_nameReads != 0) throw new Exception("Empty whitelist should not need a Unity prefab lookup.");
+            whitelist.Value = oldList;               // Identical raw text, opposite policy on switch.
+            Check(bow, false); Check(hoe, true);
+            mode.SetSerializedValue("Blacklist");
+            Check(bow, true); Check(hoe, false);
+            blacklist.Value = "";
+            _nameReads = 0;
+            Check(bow, false); Check(unknown, false); Check(null, false);
+            if (_nameReads != 0) throw new Exception("Empty blacklist should not need a Unity prefab lookup.");
+            blacklist.Value = oldList;
+            whitelist.Value = "Hoe";
+            mode.SetSerializedValue("Whitelist");
+            cfg.Save();
+            mode.SetSerializedValue("Blacklist"); blacklist.Value = ""; whitelist.Value = "";
+            cfg.Reload();
+            if (!Equals(mode.BoxedValue.ToString(), "Whitelist") || blacklist.Value != oldList || whitelist.Value != "Hoe")
+                throw new Exception("Selected equipment mode or independent lists lost on save/reload.");
+            Check(bow, true); Check(hoe, false);
+            Console.WriteLine($"PASS: {cases} water equipment policy cases using a legacy BepInEx config, live mode/list changes, null/unknown items, empty-list fast paths, and save/reload (Unity prefab lookup isolated).");
+        }
+        finally
+        {
+            isolation.UnpatchSelf();
+            Entries.Clear();
+            Prefabs.Clear();
+            File.Delete(path);
+        }
+    }
+
+    private static IEnumerable<CodeInstruction> IsolateConfigReads(IEnumerable<CodeInstruction> code)
+    {
+        foreach (var instruction in code)
+        {
+            if (instruction.opcode == System.Reflection.Emit.OpCodes.Ldsfld
+                && instruction.operand is FieldInfo field && Entries.ContainsKey(field.Name))
+            {
+                instruction.opcode = System.Reflection.Emit.OpCodes.Ldstr;
+                instruction.operand = field.Name;
+                yield return instruction;
+                yield return CodeInstruction.Call(typeof(WaterEquipmentChecks), nameof(ReadEntry));
+                yield return new CodeInstruction(System.Reflection.Emit.OpCodes.Castclass, field.FieldType);
+            }
+            else yield return instruction;
+        }
+    }
+
+    private static ConfigEntryBase ReadEntry(string field) => Entries[field];
+    private static bool ReadPrefab(object __0, ref string? __result)
+    {
+        _nameReads++;
+        __result = Prefabs.GetValueOrDefault(__0);
+        return false;
+    }
 }

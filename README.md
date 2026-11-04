@@ -19,12 +19,12 @@ Normally, creatures cannot follow a diving player far below the surface. DiveIn 
 - Surface swimming retains the vanilla swim depth; DiveIn changes depth only while diving.
 - Attacking, secondary attacking, and guarding temporarily take priority over swim movement.
 - Player-owned underwater projectiles can use synchronized lifetime, speed, and damage multipliers on the initial launch. Child projectiles spawned by `Projectile.SpawnOnHit` keep the parent spawn logic's values without another DiveIn multiplier, so inherited damage and speed are not repeatedly reduced down the chain.
-- Equipment is usable in water by default; a synchronized prefab blacklist keeps restrictions on listed items without propagating armor or accessory entries to hand equipment. Listed hand items retain vanilla hand-item hiding.
-- When Path of Valheiman is installed, water equipment and combat follow its live `Combat in the Depths` (`WaterMelee`) unlock and melee/shield policy instead of DiveIn's unrestricted equipment bypass. DiveIn's blacklist still applies; the node does not unlock ranged or thrown attacks. Diving, Fast Swim, the HUD, resource tuning and projectile penalties remain unchanged. Refunding the node is reflected without restarting. Without PoV, DiveIn retains its normal behavior.
+- Equipment is usable while swimming by default. The active equipment list determines which items get an exception to the swimming restriction. Restricted armor and accessories do not hide unrelated hand equipment, but vanilla may stow both hands when one hand item is restricted.
+- When Path of Valheiman is installed, DiveIn's list cannot override its live `Combat in the Depths` (`WaterMelee`) unlock or melee/shield rules. Whitelisting a bow, for example, does not unlock ranged attacks. Refunding the node takes effect without restarting. Diving, Fast Swim, the HUD, resource tuning and projectile penalties remain unchanged.
 - Swimming key hints use the active keyboard or gamepad bindings and supported Valheim languages.
 - Vanilla water color interpolation is initialized correctly across zone borders, above and below the surface. This client-side fix targets the vanilla water shader only; it does not retint the coast or change water depth, waves, buoyancy or swimming physics.
 
-PoV compatibility checks the water-combat method signatures and the actual patched equipment calls, not the mod version number. Both the original gates and gates that receive an upstream swimming result are supported; the latter preserve that result alongside DiveIn's independent blacklist. Unknown signatures or ambiguous calls disable DiveIn's PoV combat assists with a warning instead of enabling an unrestricted bypass. Future changes to PoV's policy still require review.
+PoV compatibility checks the water-combat method signatures and the actual patched equipment calls, not the mod version number. Both the original gates and gates that receive an upstream swimming result are supported; the latter preserve that result alongside DiveIn's item restrictions. Unknown signatures or ambiguous calls disable DiveIn's PoV combat assists with a warning instead of enabling an unrestricted bypass. Future changes to PoV's policy still require review.
 
 ## Creature diving
 
@@ -82,6 +82,13 @@ Rules:
 ## BepInEx configuration
 
 DiveIn creates `BepInEx/config/sighsorry.DiveIn.cfg`. That generated file is the source of truth for the complete setting list, descriptions, defaults, ranges, and synchronization markers. The README intentionally does not duplicate the generated configuration block, so code and documentation cannot drift independently.
+
+Under `2 - Player Diving`, `Water Equipment Mode` selects one of two server-synced lists:
+
+- `Blacklist` (default): items in `Water Equipment Blacklist` keep their swimming restriction. An empty list excludes nothing. Existing blacklist settings continue to work unchanged.
+- `Whitelist`: only items in `Water Equipment Whitelist` qualify for an exception. Enter `Hammer, Hoe` to permit just those tools, or leave the list empty to grant no exceptions.
+
+The mode and both lists are synchronized with the server. Each list accepts comma-separated item prefab names and defaults to empty. Changing modes keeps the inactive list's contents for later; only the selected list affects equipment.
 
 The configuration is grouped into:
 

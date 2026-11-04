@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.8
+
+- Added a server-synced `Water Equipment Mode` and a separate `Water Equipment Whitelist`. Blacklist remains the default and keeps existing blacklist entries. Switching modes preserves both lists and applies only the selected one.
+- In Whitelist mode, only listed item prefabs qualify for DiveIn's swimming equipment exception. Leave the whitelist empty to grant no exceptions. Listing an item does not bypass Path of Valheiman's node or weapon requirements.
+- Fixed the block input trying to redraw a hidden pair when the shield was allowed but the item in the other hand was restricted. Both manual and block-triggered redraw now check both hands before attempting to equip either item.
+
 ## 1.2.7
 
 - Updated for Valheim 1.0.21 and raised the packaged BepInExPack dependency to 5.4.2360.

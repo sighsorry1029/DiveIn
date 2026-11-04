@@ -34,7 +34,7 @@ internal static class PathOfValheimanCompat
         {
             Bind(plugin.Instance.GetType().Assembly.GetType("PassiveTree.WaterCombat", throwOnError: true)!);
             ServerSyncModTemplatePlugin.ServerSyncModTemplateLogger.LogInfo(
-                "Path of Valheiman water combat compatibility enabled: its live node and melee policy control water equipment; DiveIn blacklist remains active.");
+                "Path of Valheiman water combat compatibility enabled: its live node and melee policy control water equipment; DiveIn's selected equipment list still applies.");
         }
         catch (Exception ex)
         {
@@ -105,7 +105,7 @@ internal static class PathOfValheimanCompat
         if (!_failed)
         {
             ServerSyncModTemplatePlugin.ServerSyncModTemplateLogger.LogWarning(
-                $"Path of Valheiman water combat integration unavailable: {reason}. DiveIn water-combat assists are disabled; already integrated gates retain their incoming swimming restriction and the DiveIn blacklist. Other mod patches are left untouched.");
+                $"Path of Valheiman water combat integration unavailable: {reason}. DiveIn water-combat assists are disabled; already integrated gates retain their incoming swimming restriction and the DiveIn equipment filter. Other mod patches are left untouched.");
         }
         _failed = true;
     }
@@ -165,7 +165,7 @@ internal static class PathOfValheimanCompat
     private static bool ShouldBlockWaterEquipWithSwimming(bool swimming, Character actor, ItemDrop.ItemData item)
     {
         // PoV now composes after an existing vanilla/other-mod gate. Never replace that supplied result
-        // with a fresh IsSwimming call, including on failure. Our own blacklist remains independent.
+        // with a fresh IsSwimming call, including on failure. Our own equipment filter remains independent.
         bool blocked = swimming;
         if (!_failed && _shouldBlockEquipWithSwimming != null)
         {
