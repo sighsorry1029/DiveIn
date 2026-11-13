@@ -2,6 +2,14 @@
 
 Current target: Valheim **1.0.21**, Windows x64 client build **26249040** and dedicated-server build **26266951**. Dated results below are historical and apply only to their stated versions.
 
+## Water equipment without PoV node investment (1.2.10)
+
+This changes the 1.2.9 behavior below. During a supported takeover, DiveIn applies the selected item list before learning Combat in the Depths, after learning it, and after a refund. No setting, node grant or point refund is involved. PoV's real activation predicate is still used outside the takeover.
+
+The Debug build and verifier built with zero warnings/errors. The merged and locally installed DLLs matched. Isolated checks against both original 1.0.21 snapshots and the supplied PoV 6.0.11 DLL passed: active local water actions made no node reads, filtered items and mixed hidden pairs remained restricted, and losing a required patch restored PoV's own activation rules. A live game/host test with an uninvested character (for example, an allowed Hammer and a filtered bow) is still needed.
+
+The 1.2.10 Release build completed with zero warnings/errors. The final assembly (1.2.10.0) passed the same client and dedicated-server checks with PoV 6.0.11. Both ZIPs contained only the expected files (Thunderstore: six; Nexus: two), all SHA-256 identical to their build inputs, including the revised Thunderstore README and changelog.
+
 ## Modern PoV node-only takeover (2026-11-13, released in 1.2.9)
 
 - Supersedes the earlier lone-shield-only patch. Legacy gates/optional hand predicates/melee-partner fallbacks are removed. Supported modern PoV provides the live node predicate only; DiveIn owns water equipment, attack permission, generic safe redraw and animation. Existing list keys, values and server synchronization remain unchanged.

@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace ServerSyncModTemplate;
 
-// PoV owns progression only. No legacy gates, version/hash allowlist, or cached unlock state.
+// DiveIn owns the local swimmer's equipment policy. PoV's progression is never changed.
 internal static class PathOfValheimanCompat
 {
     internal const string PluginGuid = "treextr.pathofvalheiman";
@@ -125,7 +125,7 @@ internal static class PathOfValheimanCompat
             ValidatePatchSet(checkDiveIn: true);
             _ready = true;
             ServerSyncModTemplatePlugin.ServerSyncModTemplateLogger.LogInfo(
-                "Path of Valheiman node-only integration enabled: Combat in the Depths unlocks DiveIn water equipment/combat; DiveIn's selected list controls permitted items.");
+                "Path of Valheiman integration enabled: DiveIn's water equipment list applies without Combat in the Depths.");
         }
         catch (Exception ex) { Fail(ex.Message); }
     }
@@ -241,7 +241,7 @@ internal static class PathOfValheimanCompat
         _ready = false;
         if (!_failed)
             ServerSyncModTemplatePlugin.ServerSyncModTemplateLogger.LogWarning(
-                $"Path of Valheiman node-only integration unavailable: {reason}. DiveIn water-combat takeover is disabled; PoV's own policies remain active. Other features and other mod patches are unchanged.");
+                $"Path of Valheiman integration unavailable: {reason}. DiveIn water-combat takeover is disabled; PoV's own policies remain active. Other features and other mod patches are unchanged.");
         _failed = true;
     }
 
@@ -279,20 +279,19 @@ internal static class PathOfValheimanCompat
 
     private static bool IsLocal(Character actor) => actor is Player player && PlayerDiveUtils.IsValidLocalPlayer(player);
     internal static bool IsTakingOver(Player player) => _ready && !_failed && IsLocal(player);
-    private static bool HasNode(Character actor)
+    private static bool ShouldRunPovWaterCombat(Character actor)
     {
+        if (_ready && !_failed && IsLocal(actor) && actor.IsSwimming() && !actor.IsOnGround()) return false;
+        // Outside the takeover, keep PoV's own activation decision rather than granting its node.
         if (_enabled == null) return false;
         try { return _enabled(actor); }
         catch (Exception ex) { Fail(ex.Message); return false; }
     }
 
-    private static bool ShouldRunPovWaterCombat(Character actor) =>
-        !(_ready && !_failed && IsLocal(actor) && actor.IsSwimming() && !actor.IsOnGround()) && HasNode(actor);
-
     private static bool ShouldBlockWaterEquip(bool swimming, Character actor, ItemDrop.ItemData item)
     {
         bool restricted = IsLocal(actor) && actor.IsSwimming() && WaterEquipmentPatches.IsWaterRestrictedItem(item);
-        if (_ready && IsLocal(actor) && ValidateForAction()) return swimming && !HasNode(actor) || restricted;
+        if (_ready && IsLocal(actor) && ValidateForAction()) return restricted;
         try { return (_originalEquip?.Invoke(swimming, actor, item) ?? swimming) || restricted; }
         catch (Exception ex) { Fail(ex.Message); return swimming || restricted; }
     }
@@ -300,7 +299,7 @@ internal static class PathOfValheimanCompat
     private static bool ShouldHideForSwimming(bool swimming, Character actor)
     {
         bool restricted = IsLocal(actor) && actor.IsSwimming() && WaterEquipmentPatches.HasWaterRestrictedHandItem((Humanoid)actor);
-        if (_ready && IsLocal(actor)) return swimming && !HasNode(actor) || restricted;
+        if (_ready && IsLocal(actor)) return restricted;
         try { return (_originalHide?.Invoke(swimming, actor) ?? swimming) || restricted; }
         catch (Exception ex) { Fail(ex.Message); return swimming || restricted; }
     }
@@ -309,7 +308,6 @@ internal static class PathOfValheimanCompat
     {
         if (!Installed) return true;
         return IsTakingOver(player) && (GameAccess.HiddenRightItem(player) != null || GameAccess.HiddenLeftItem(player) != null)
-            && HasNode(player)
             && !WaterEquipmentPatches.HasWaterRestrictedHandItem(player)
             && ValidateForAction();
     }
@@ -317,7 +315,7 @@ internal static class PathOfValheimanCompat
     internal static bool CanUseAttackInput(Player player, bool secondary)
     {
         if (!Installed || player.IsOnGround()) return true;
-        if (!IsTakingOver(player) || !HasNode(player) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player)) return false;
+        if (!IsTakingOver(player) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player)) return false;
         ItemDrop.ItemData? weapon = player.GetCurrentWeapon();
         if (player.RightItem == null && player.LeftItem == null)
             weapon = GameAccess.HiddenRightItem(player) ?? GameAccess.HiddenLeftItem(player) ?? weapon;
@@ -328,7 +326,7 @@ internal static class PathOfValheimanCompat
     internal static bool CanUseBlockInput(Player player)
     {
         if (!Installed || player.IsOnGround()) return true;
-        if (!IsTakingOver(player) || !HasNode(player) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player)) return false;
+        if (!IsTakingOver(player) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player)) return false;
         ItemDrop.ItemData? blocker = player.LeftItem ?? player.GetCurrentWeapon();
         if (player.RightItem == null && player.LeftItem == null)
         {
@@ -340,5 +338,5 @@ internal static class PathOfValheimanCompat
 
     internal static bool ShouldBlockAttack(Player player, ItemDrop.ItemData weapon) =>
         IsTakingOver(player) && player.IsSwimming() && !player.IsOnGround() && ValidateForAction()
-        && (!HasNode(player) || WaterEquipmentPatches.IsWaterRestrictedItem(weapon) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player));
+        && (WaterEquipmentPatches.IsWaterRestrictedItem(weapon) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player));
 }

@@ -158,10 +158,11 @@ internal static class PathOfValheimanChecks
         {
             _node = unlocked; Swimming(physical); _restricted = restricted ? tool : null;
             Hands(tool, null);
-            bool expected = swimming && !unlocked || physical && restricted;
-            Assert(Bool("ShouldBlockWaterEquip", swimming, _local, tool) == expected, "Node-only equipment truth table changed");
-            Assert(Bool("ShouldHideForSwimming", swimming, _local) == expected, "Node-only hiding truth table changed");
+            bool expected = physical && restricted;
+            Assert(Bool("ShouldBlockWaterEquip", swimming, _local, tool) == expected, "List-only equipment truth table changed");
+            Assert(Bool("ShouldHideForSwimming", swimming, _local) == expected, "List-only hiding truth table changed");
         }
+        Assert(_reads == 0, "Local equipment gates consulted the PoV node");
         Swimming(true); _restricted = null; _node = true;
         Assert(Bool("ShouldBlockWaterEquip", true, remote, tool), "Remote equipment policy overridden");
         Assert(!Bool("ShouldRunPovWaterCombat", _local), "PoV effect is still active during takeover");
@@ -170,8 +171,12 @@ internal static class PathOfValheimanChecks
         Swimming(true); _ground = true;
         Assert(Bool("ShouldRunPovWaterCombat", _local), "Grounded PoV behavior changed");
         _ground = false;
+        int outsideReads = _reads;
+        foreach (bool learned in new[] { false, true, false }) // Acquire/refund during gameplay.
         foreach (object item in new[] { shield, tool, bow, thrown })
         {
+            _node = learned;
+            Assert(!Bool("ShouldRunPovWaterCombat", _local), "PoV water hooks active during takeover");
             foreach (bool right in new[] { false, true })
             {
                 Hands(right ? item : null, right ? null : item); _weapon = item;
@@ -179,12 +184,10 @@ internal static class PathOfValheimanChecks
                 Assert(Bool("CanUseAttackInput", _local, false) && Bool("CanUseAttackInput", _local, true), "PoV melee/projectile policy leaked into DiveIn");
                 Assert(!Bool("ShouldBlockAttack", _local, item), "Permitted attack blocked");
                 _restricted = item;
-                Assert(!Bool("CanRestoreHiddenItems", _local) && !Bool("CanUseAttackInput", _local, false)
-                    && Bool("ShouldBlockAttack", _local, item), "Equipment filter bypassed");
-                _restricted = null; _node = false;
                 Assert(!Bool("CanRestoreHiddenItems", _local) && !Bool("CanUseBlockInput", _local)
-                    && Bool("ShouldBlockAttack", _local, item), "Refund ignored");
-                _node = true;
+                    && !Bool("CanUseAttackInput", _local, false) && !Bool("CanUseAttackInput", _local, true)
+                    && Bool("ShouldBlockAttack", _local, item), "Equipment filter bypassed");
+                _restricted = null;
             }
         }
         Hands(tool, shield); _restricted = shield;
@@ -193,20 +196,21 @@ internal static class PathOfValheimanChecks
             && ReferenceEquals(AccessTools.Field(_player, "m_hiddenLeftItem").GetValue(_local), shield), "Permission check mutated hidden references");
         Hands(null, null); _restricted = null;
         Assert(!Bool("CanRestoreHiddenItems", _local), "Empty pair qualifies for redraw");
-        foreach (bool n in new[] { false, true, false, true })
-        {
-            _node = n; Assert(Bool("HasNode", _local) == n, "Node cached");
-        }
+        Assert(_reads == outsideReads, "Active DiveIn combat, redraw or PoV suppression queried the node");
         Set("_ready", false);
-        Assert(Bool("ShouldBlockWaterEquip", true, _local, tool) && Bool("ShouldRunPovWaterCombat", _local), "Failure fallback no longer uses PoV");
+        Assert(Bool("ShouldBlockWaterEquip", true, _local, tool) && Bool("ShouldHideForSwimming", true, _local), "Failure fallback no longer uses PoV equipment policy");
+        foreach (bool n in new[] { false, true, false })
+        {
+            _node = n; Assert(Bool("ShouldRunPovWaterCombat", _local) == n, "Failure fallback ignores live PoV activation");
+        }
         _povBlocks = false;
-        Assert(!Bool("ShouldBlockWaterEquip", true, _local, tool), "PoV's allowed fallback ignored");
-        Set("_ready", true); _throwNode = true;
-        Assert(Bool("ShouldBlockWaterEquip", true, _local, tool) && (bool)Field(_compat, "_failed").GetValue(null)!, "Throwing node did not fail closed");
+        Assert(!Bool("ShouldBlockWaterEquip", true, _local, tool) && !Bool("ShouldHideForSwimming", true, _local), "PoV's allowed fallback ignored");
+        Set("_ready", true); _throwNode = true; Swimming(false);
+        Assert(!Bool("ShouldRunPovWaterCombat", _local) && (bool)Field(_compat, "_failed").GetValue(null)!, "Throwing PoV activation outside takeover did not fail closed");
         _throwNode = false; _povBlocks = true;
         Call("Reset");
         isolate.Unpatch(Method(_compat, "ValidateForAction"), Method(typeof(PathOfValheimanChecks), nameof(ValidActionPrefix)));
-        Console.WriteLine("PASS: node-only item/attack truth tables, lone shields/tools/bows/throwing, live refunds, local/ground scope, upstream false, fallback and hidden-reference preservation (mocked engine context).");
+        Console.WriteLine("PASS: list-only swimming equipment, attacks and redraw (no node reads across acquisition/refund); lone shields/tools/bows/throwing, local/ground scope, upstream false, PoV fallback and hidden-reference preservation (mocked engine context).");
     }
 
     private static void CheckContracts()
@@ -339,27 +343,27 @@ internal static class PathOfValheimanChecks
         Assert((bool)Field(_compat, "_ready").GetValue(null)!, "Supplied PoV modern contract did not activate");
         // Only the live node read is mocked. PoV's three actual runtime hook bodies remain under our transpiler.
         isolate.Patch(Method(water, "Enabled"), prefix: HM(nameof(NodePrefix)));
-        _node = true; _ground = false; _throwNode = false; _restricted = null;
+        _ground = false; _throwNode = false; _restricted = null; _reads = 0;
         Swimming(true); Hands(null, null);
         object tool = Item("Tool"), bow = Item("Bow", "Projectile");
-        _weapon = tool;
-        Assert((bool)contracts[1].Item1.Invoke(_local, [tool, false])!, "Composed EquipItem still refuses tools");
-        contracts[0].Item1.Invoke(_local, [0.02f]);
-        Assert(!_hideResult, "Composed UpdateEquipment still hides permitted items");
-        _node = false;
-        Assert(!(bool)contracts[1].Item1.Invoke(_local, [tool, false])!, "Composed EquipItem ignores node lock");
-        contracts[0].Item1.Invoke(_local, [0.02f]);
-        Assert(_hideResult, "Composed UpdateEquipment ignores refund");
-        _node = true; _restricted = tool;
-        Assert(!(bool)contracts[1].Item1.Invoke(_local, [tool, false])!, "Composed filter ignored");
-        _restricted = null;
         object attack = RuntimeHelpers.GetUninitializedObject(targets[4].DeclaringType!);
         object?[] attackArgs = [ _local, null, null, null, null, bow, null, 0f, 0f ];
-        _weapon = bow;
-        Assert((bool)contracts[4].Item1.Invoke(attack, attackArgs)!, "PoV attack prefix still blocks ranged attacks");
-        _node = false;
-        Assert(!(bool)contracts[4].Item1.Invoke(attack, attackArgs)!, "Attack prefix ignores node refund");
-        _node = true;
+        foreach (bool learned in new[] { false, true, false })
+        {
+            _node = learned; _weapon = tool; Hands(tool, null);
+            foreach (bool blocked in new[] { false, true })
+            {
+                _restricted = blocked ? tool : null;
+                Assert((bool)contracts[1].Item1.Invoke(_local, [tool, false])! == !blocked, "Composed EquipItem ignored DiveIn's list for tool");
+                contracts[0].Item1.Invoke(_local, [0.02f]);
+                Assert(_hideResult == blocked, "Composed UpdateEquipment ignored DiveIn's list for hidden tool");
+            }
+            _weapon = bow; Hands(null, null); _restricted = null;
+            Assert((bool)contracts[4].Item1.Invoke(attack, attackArgs)!, "PoV attack prefix still blocks permitted ranged attacks");
+            _restricted = bow;
+            Assert(!(bool)contracts[4].Item1.Invoke(attack, attackArgs)!, "DiveIn attack prefix allowed a restricted bow");
+            _restricted = null;
+        }
         other.Patch(contracts[4].Item1, prefix: HM(nameof(FalsePrefix)));
         Assert(!(bool)contracts[4].Item1.Invoke(attack, attackArgs)!, "DiveIn bypassed another mod's attack denial");
         other.UnpatchSelf();
@@ -378,9 +382,12 @@ internal static class PathOfValheimanChecks
         contracts[2].Item1.Invoke(_local, [0.02f]);
         Assert(_redraws == 1, "Restricted hidden item redrawn");
         _restricted = null; Hands(null, null);
+        Assert(_reads == 0, "Composed local water actions consulted PoV's activation");
         // Removing a required PoV patch must stop takeover before the next equipment action.
         pov.Unpatch(contracts[3].Item1, contracts[3].Item2);
         Assert(!Bool("ValidateForAction") && !(bool)Field(_compat, "_ready").GetValue(null)!, "Partial active patch set not rejected");
+        Assert(!Bool("ShouldRunPovWaterCombat", _local), "Failed takeover enabled PoV without its node");
+        _node = true;
         Assert(Bool("ShouldRunPovWaterCombat", _local), "Failed takeover did not restore PoV's activation");
         Call("Maintain");
         foreach (var c in contracts.Skip(2))
@@ -407,7 +414,7 @@ internal static class PathOfValheimanChecks
         Assert(!Bool("ValidateForAction"), "Downstream removal of the effective gate went unnoticed");
         Call("Maintain");
         Assert(Harmony.GetPatchInfo(contracts[1].Item1)!.Transpilers.Any(p => p.owner == other.Id), "Cleanup removed another mod's transpiler");
-        Console.WriteLine("PASS: actual modern PoV/DiveIn wrappers on managed surrogates: tools/ranged, refund/filter, redraw, other-mod veto, rebuild, partial-patch/final-IL rejection, fallback, owned-hook cleanup and reinitialization (no Unity execution).");
+        Console.WriteLine("PASS: actual modern PoV/DiveIn wrappers on managed surrogates: tools/ranged and lists independent of node, redraw, other-mod veto, rebuild, partial-patch/final-IL rejection, original node fallback, owned-hook cleanup and reinitialization (no Unity execution).");
     }
 
     private static MethodInfo[] Surrogates(MethodInfo[] originals)

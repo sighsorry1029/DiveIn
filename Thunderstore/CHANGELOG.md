@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.10
+
+- With supported versions of Path of Valheiman, you no longer need **Combat in the Depths** to equip, draw, or use permitted items while swimming. DiveIn's existing blacklist or whitelist applies before learning the node and after a refund. No new setting is required; DiveIn does not change the skill tree or refund points.
+- If DiveIn cannot recognize PoV's water-combat patches, PoV keeps its own rules. Without PoV, swimming equipment behavior is unchanged.
+- Reorganized the README around settings, with examples for water equipment, Fast Swim, stamina and eitr recovery, underwater projectiles, visibility, and creature patrol depths.
+
 ## 1.2.9
 
 - Reworked modern Path of Valheiman integration: its live `Combat in the Depths` node now unlocks DiveIn's water equipment and combat rules. After unlocking, DiveIn's selected blacklist or whitelist controls permitted items, including tools, lone shields and ranged equipment, instead of PoV's melee-only water restrictions. Refunding the node removes the exception immediately; other game and mod requirements still apply.
