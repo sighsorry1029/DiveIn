@@ -11,6 +11,38 @@ internal static class UnderwaterCombatPatches
     private static readonly int InWaterAnimationHash = ZSyncAnimation.GetHash("inWater");
 
     [HarmonyPrefix]
+    [HarmonyPatch(typeof(Player), "PlayerAttackInput")]
+    private static void PlayerAttackInputPrefix(Player __instance, bool ___m_attack, bool ___m_attackHold,
+        bool ___m_secondaryAttack, bool ___m_secondaryAttackHold)
+    {
+        // Replace PoV's melee-only redraw with the same all-or-nothing pair safety used by Hide/Block.
+        if (!PathOfValheimanCompat.IsTakingOver(__instance) || !__instance.IsSwimming() || __instance.IsOnGround()
+            || !(___m_attack || ___m_attackHold || ___m_secondaryAttack || ___m_secondaryAttackHold)
+            || !GameAccess.TakeInput(__instance) || __instance.IsDead() || __instance.InAttack()
+            || __instance.InDodge() || __instance.IsStaggering() || __instance.RightItem != null || __instance.LeftItem != null
+            || !PathOfValheimanCompat.CanRestoreHiddenItems(__instance)) return;
+        GameAccess.ShowHandItems(__instance, false, true);
+    }
+
+    [HarmonyPrefix]
+    [HarmonyPatch(typeof(Attack), nameof(Attack.Start))]
+    private static bool AttackStartPrefix(Humanoid character, ItemDrop.ItemData weapon, ref bool __result)
+    {
+        if (character is not Player player || !PathOfValheimanCompat.ShouldBlockAttack(player, weapon)) return true;
+        __result = false;
+        return false;
+    }
+
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(Attack), nameof(Attack.Start))]
+    private static void AttackStartPostfix(Humanoid character, bool __result)
+    {
+        if (__result && character is Player player && PathOfValheimanCompat.IsTakingOver(player)
+            && player.IsSwimming() && !player.IsOnGround())
+            player.GetZAnim().SetBool(InWaterAnimationHash, false);
+    }
+
+    [HarmonyPrefix]
     [HarmonyPatch(typeof(Player), nameof(Player.SetControls))]
     private static void PlayerSetControlsPrefix(
         Player __instance,
@@ -49,7 +81,13 @@ internal static class UnderwaterCombatPatches
     [HarmonyPatch(typeof(Character), "UpdateSwimming")]
     private static void CharacterUpdateSwimmingPostfix(Character __instance)
     {
-        if (__instance is not Player player || !ShouldShowUnderwaterGuardAnimation(player))
+        if (__instance is not Player player) return;
+        // PoV no longer drives melee-only animation while DiveIn owns water combat.
+        if (PathOfValheimanCompat.IsTakingOver(player) && player.IsSwimming() && !player.IsOnGround()
+            && player.InAttack() && (PathOfValheimanCompat.CanUseAttackInput(player, false)
+                                    || PathOfValheimanCompat.CanUseAttackInput(player, true)))
+            player.GetZAnim().SetBool(InWaterAnimationHash, false);
+        if (!ShouldShowUnderwaterGuardAnimation(player))
         {
             return;
         }

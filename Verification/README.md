@@ -1,6 +1,28 @@
 # DiveIn compatibility checks
 
 Current target: Valheim **1.0.21**, Windows x64 client build **26249040** and dedicated-server build **26266951**. Dated results below are historical and apply only to their stated versions.
+
+## Modern PoV node-only takeover (2026-11-13, released in 1.2.9)
+
+- Supersedes the earlier lone-shield-only patch. Legacy gates/optional hand predicates/melee-partner fallbacks are removed. Supported modern PoV provides the live node predicate only; DiveIn owns water equipment, attack permission, generic safe redraw and animation. Existing list keys, values and server synchronization remain unchanged.
+- Tested against supplied PoV **6.0.11**, profile `fadffff`, DLL SHA-256 `F50D65DD6A2021FE0095CE676AC7D69F81A78091E0B7E150DA72816CAD89539D`. Identity is evidence, not an allowlist. Modern signatures, the modern hiding helper, all five patch registrations and early activation guard/side-effect-free exit shapes are required. These structural checks are conservative, not a proof of arbitrary future semantic equivalence.
+- Two equipment calls are composed after PoV. Three PoV runtime hooks receive DiveIn-owned activation overrides under a separate Harmony ID; the original node predicate, PoV registrations and unrelated patches are never removed. The overrides are active only after the complete contract is confirmed, and only for the local swimming/non-grounded actor. Failure immediately clears readiness and falls back to PoV; owned override hooks are unpatched at the next safe maintenance boundary. Shutdown clears them before main patches. Startup binding relies on PoV's observed synchronous Awake registration and the soft dependency; incomplete/late registration fails safely and requires restart, not an unrestricted bypass.
+- Contract metadata is checked at equipment/attack/restoration boundaries and once per second. Current IL is checked on initialization or changed registration/order only, including downstream removal of an effective gate. There is no per-frame IL scan or node cache. Live DLL replacement is unsupported.
+- Debug build/deployment and verifier build: zero warnings/errors, mod version **1.2.8** retained. Original game references; no publicizing, Release packaging, Gale-profile replacement or publication.
+- Final Debug/deployed DLL SHA-256: `E35D828FEB1098C2303AEFD2230124ECEFAABE9EAED59AA417A67858B3B5C6C6`. Both original 1.0.21 client/server checks passed: 567 direct member operands, 38 cached accessors, 53 declarative patches / 38 targets, both original equipment matchers, 26 HUD/config and 21 equipment-policy cases, plus the modern integration checks below. Deployment target: `C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\plugins\DiveIn.dll`.
+- Automatic tests cover modern contracts under unrelated version/MVID identities; legacy, missing, changed-guard/exit and extra-water-patch rejection; absent/locked/unlocked/refunded states; tools, shield-only, bows and throwing/secondary attacks; selected-list rejection; upstream false/physical-water distinction; remote/ground scope; hidden pair/reference preservation; failure fallback and cleanup.
+- Actual supplied PoV transpilers compose with original client/server equipment IL. Executable Harmony tests additionally use managed Player/Attack subclasses with safe target bodies, actual PoV runtime hooks and actual DiveIn gate/attack/redraw hooks, with node/engine context mocked. They verify other-mod vetoes, rebuild, missing active patches, removal of the effective final gate, cleanup without removing other owners, and reinitialization. Full game-method detouring in .NET initially hit Unity ECall restrictions; the surrogates do not claim to execute actual Unity game bodies. No original DLL is modified.
+- In-game validation remains required: node acquisition/refund while floating/diving, Hammer/Hoe building and terrain work, bow draw/secondary/magic/throwing animations and normal costs, lone-shield Hide/Block/Attack redraw, rejected mixed pairs without lost items, owner/remote player separation, host/dedicated and differing patch load order. These tests do not establish a new server-side anti-cheat guarantee. Other normal game requirements and DiveIn projectile penalties remain in force.
+
+### Release 1.2.9 validation
+
+- The explicit `SetVersion` target updated `ModVersion` and the source manifest together to **1.2.9**. `dotnet build DiveIn.sln -c Release` passed with zero warnings/errors, including ILRepack and version consistency checks; the final assembly version is **1.2.9.0**.
+- Separate client/server verifier processes against the original 1.0.21 snapshots and supplied PoV 6.0.11 both passed on the final Release DLL, with the counts and modern integration coverage above. These are static/isolated-host checks, not Unity or multiplayer execution.
+- Release DLL: `bin/Release/DiveIn.dll`, SHA-256 `B23AEACB2BD923F8CA8F3B1784521346DA914681317A03A74ECB06E1295C68EB`.
+- Thunderstore ZIP: `Thunderstore/DiveIn_v1.2.9.zip`, SHA-256 `883AD02ECE6405B546FB5D1852E0CDA0EFB64486FFF07CE4F8A91D163D00405D`. Exactly six expected entries; each matches its source hash. Packaged manifest version **1.2.9** and BepInExPack dependency **5.4.2360** verified.
+- Nexus ZIP: `Nexus/DiveIn_v1.2.9.zip`, SHA-256 `2DC0925DED8C90A0BA3EB4E4BBB3C3E87DFC8230CC6CDAE66BE4783E750B6E20`. Exactly the final DLL and license, both matching their source hashes. No game or PoV assemblies are packaged.
+- Packaging uses the working-tree README, including the pre-existing removal of the Building section and old water-seam credit. Those unrelated deletions remain outside this release commit; the new PoV documentation is included. No additional game deployment or uploader/publication check was performed during this Release task.
+
 The mod compiles against original game DLLs, not publicized assemblies.
 
 ```powershell
@@ -123,6 +145,8 @@ In-game checks still required:
 Actual Unity/GPU rendering and client/host/dedicated-server gameplay checks remain outstanding. This Release build does not replace the locally deployed Debug DLL. Uploader and site publication checks were not part of this request.
 
 ## Path of Valheiman water-combat integration (2026-10-17)
+
+Historical policy/tests for the released melee-only integration; superseded by the modern node-only contract above. These older runtime adapters are no longer present in the current source.
 
 Scope: optional Path of Valheiman 5.0.4 (`treextr.pathofvalheiman`) integration, not a general game-version migration. The supplied profile uses Valheim 1.0.20. Its original client build 25909357 and dedicated-server build 25909431 keep the same two Humanoid gate bodies as 1.0.16. PoV's `WaterCombat` transpilers replace `IsSwimming()` before DiveIn runs, explaining the original pattern-not-found warnings.
 

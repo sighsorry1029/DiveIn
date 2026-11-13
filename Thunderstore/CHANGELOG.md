@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.9
+
+- Reworked modern Path of Valheiman integration: its live `Combat in the Depths` node now unlocks DiveIn's water equipment and combat rules. After unlocking, DiveIn's selected blacklist or whitelist controls permitted items, including tools, lone shields and ranged equipment, instead of PoV's melee-only water restrictions. Refunding the node removes the exception immediately; other game and mod requirements still apply.
+- Relaxed hidden-hand restoration so allowed tools and lone shields no longer require a melee partner. Manual, block-triggered and attack-triggered restoration still check the complete hidden pair, preserving restricted items and their hidden references.
+- Removed legacy PoV compatibility. Modern integration checks the required methods, activation guards and complete active patch set rather than allowing specific version numbers. An unsupported or changed contract disables the takeover, restores PoV fallback behavior and cleans up only DiveIn's override hooks.
+- Expanded regression coverage for node unlock/refund, equipment lists, tools and ranged attacks, safe restoration, patch changes and failure cleanup. Without PoV, normal DiveIn behavior is unchanged; diving, Fast Swim, HUD, resource settings and projectile penalties remain independent of the node.
+
 ## 1.2.8
 
 - Added a server-synced `Water Equipment Mode` and a separate `Water Equipment Whitelist`. Blacklist remains the default and keeps existing blacklist entries. Switching modes preserves both lists and applies only the selected one.

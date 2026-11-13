@@ -16,7 +16,7 @@ namespace ServerSyncModTemplate;
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.2.8";
+    internal const string ModVersion = "1.2.9";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 
@@ -36,6 +36,7 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
     private readonly object _reloadLock = new();
     private string? _lastConfigFileText;
     private bool _isShuttingDown;
+    private float _nextPovContractCheck;
 
     public enum Toggle
     {
@@ -58,6 +59,8 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 
             PathOfValheimanCompat.Initialize();
             _harmony.PatchAll(Assembly.GetExecutingAssembly());
+            PathOfValheimanCompat.CompleteInitialization();
+            PathOfValheimanCompat.Maintain();
             DiveLocalization.Register();
             SetupConfigWatcher();
             SetupMonsterDiveYamlWatcher();
@@ -81,6 +84,13 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         Cleanup(saveConfig: true);
     }
 
+    private void Update()
+    {
+        if (_isShuttingDown || !PathOfValheimanCompat.Installed || UnityEngine.Time.unscaledTime < _nextPovContractCheck) return;
+        _nextPovContractCheck = UnityEngine.Time.unscaledTime + 1f;
+        TryCleanup(PathOfValheimanCompat.Maintain, "Path of Valheiman contract/cleanup");
+    }
+
     private void Cleanup(bool saveConfig)
     {
         if (_isShuttingDown)
@@ -89,8 +99,8 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         }
 
         _isShuttingDown = true;
-        TryCleanup(_harmony.UnpatchSelf, "Harmony patches");
         TryCleanup(PathOfValheimanCompat.Reset, "Path of Valheiman integration");
+        TryCleanup(_harmony.UnpatchSelf, "Harmony patches");
         TryCleanup(
             () =>
             {

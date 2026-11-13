@@ -83,7 +83,7 @@ public partial class ServerSyncModTemplatePlugin
             "Water Equipment Mode",
             WaterEquipmentMode.Blacklist,
             new ConfigDescription(
-                "Select which list controls swimming equipment exceptions. Blacklist: all except listed items. Whitelist: only listed items. Switching modes preserves both lists. Other equipment requirements still apply.",
+                "Select which list controls swimming equipment exceptions. Blacklist: all except listed items. Whitelist: only listed items. Switching modes preserves both lists. With supported Path of Valheiman, Combat in the Depths unlocks these exceptions; PoV's melee-only water restriction is replaced. Other equipment requirements still apply.",
                 null,
                 new ConfigurationManagerAttributes { Order = 101 }));
         _waterEquipmentBlacklist = config(
