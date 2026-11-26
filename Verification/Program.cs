@@ -30,6 +30,10 @@ AppDomain.CurrentDomain.AssemblyResolve += (_, request) =>
 var resolver = new DefaultAssemblyResolver();
 foreach (string directory in directories) resolver.AddSearchDirectory(directory);
 using var module = ModuleDefinition.ReadModule(modPath, new ReaderParameters { AssemblyResolver = resolver });
+string[] retiredGameLibraries = ["System.Memory", "System.IO.Hashing", "System.Runtime.CompilerServices.Unsafe"];
+if (module.AssemblyReferences.Any(reference => retiredGameLibraries.Contains(reference.Name)))
+    throw new Exception("Final mod still requires a library removed from Valheim 1.0.30 Managed.");
+Console.WriteLine("PASS: final merged DLL does not reference the three libraries removed from 1.0.30 Managed.");
 var gameAssemblies = new HashSet<string> { "assembly_valheim", "assembly_utils", "assembly_guiutils" };
 int referenceCount = 0;
 foreach (var type in module.GetTypes())
@@ -124,6 +128,7 @@ foreach (string name in new[] { "Humanoid.UpdateEquipment", "Humanoid.EquipItem"
     Console.WriteLine($"PASS: {name} swimming/ground branches share a target; insertion index {cursor.Pos}.");
 }
 CheckSwimHud(mod);
+KeyHintsCallerChecks.Run(mod, module, targets);
 WaterEquipmentChecks.Run(mod, equipment);
 CheckWaterSurfaceScope(module);
 PathOfValheimanChecks.Run(mod, module, args.Length == 4 ? Path.GetFullPath(args[3]) : null);
@@ -231,6 +236,95 @@ static void CheckSwimHud(Assembly mod)
         Directory.Delete(tempDirectory);
     }
     Console.WriteLine("PASS: 20 persisted HUD config cases: migration, new-key precedence, default, retired-key removal, unrelated values, no premature save and reload.");
+}
+
+// The caller seam leaves unrelated UpdateHints transpilers outside DiveIn install/cleanup.
+// Only the contract check reads game IL; the detour experiment uses managed surrogate bodies.
+internal static class KeyHintsCallerChecks
+{
+    private static bool _poison;
+    private static int _transpilerRuns, _hintCalls, _postfixCalls;
+
+    internal static void Run(Assembly mod, ModuleDefinition module, IReadOnlyDictionary<string, MethodBase> targets)
+    {
+        Type hints = mod.GetType("ServerSyncModTemplate.PlayerDiveKeyHints", true)!;
+        MethodInfo postfix = AccessTools.DeclaredMethod(hints, "KeyHintsUpdatePostfix")
+            ?? throw new Exception("Missing KeyHints caller postfix.");
+        var target = postfix.GetCustomAttributes<HarmonyPatch>().SingleOrDefault();
+        if (!postfix.IsDefined(typeof(HarmonyPostfix)) || target?.info.declaringType?.Name != "KeyHints"
+            || target.info.methodName != "Update" || targets.ContainsKey("KeyHints.UpdateHints")
+            || !targets.TryGetValue("KeyHints.Update", out MethodBase? update))
+            throw new Exception("DiveIn must patch KeyHints.Update without rebuilding UpdateHints.");
+        List<CodeInstruction> code = PatchProcessor.GetOriginalInstructions(update);
+        var meaningful = code.Where(i => i.opcode != System.Reflection.Emit.OpCodes.Nop).ToList();
+        MethodInfo updateHints = AccessTools.DeclaredMethod(update.DeclaringType, "UpdateHints")
+            ?? throw new Exception("Missing original KeyHints.UpdateHints.");
+        if (code.Count(i => i.Calls(updateHints)) != 1 || meaningful.Count < 2
+            || !meaningful[0].IsLdarg(0) || !meaningful[1].Calls(updateHints))
+            throw new Exception("KeyHints.Update no longer begins with one UpdateHints call.");
+        var compiledPostfix = module.GetType(hints.FullName).Methods.Single(m => m.Name == postfix.Name);
+        if (compiledPostfix.Body.Instructions.Count(i => i.Operand is MethodReference m
+                && m.DeclaringType.FullName == hints.FullName && m.Name == "UpdateDiveHints") != 1)
+            throw new Exception("Caller postfix no longer updates DiveIn hints exactly once.");
+
+        var foreign = new Harmony("DiveIn.Verification.HintPoison");
+        var own = new Harmony("DiveIn.Verification.HintCaller");
+        var probe = new Harmony("DiveIn.Verification.HintRebuildProbe");
+        MethodInfo leaf = AccessTools.DeclaredMethod(typeof(KeyHintsCallerChecks), nameof(HintsBody));
+        MethodInfo caller = AccessTools.DeclaredMethod(typeof(KeyHintsCallerChecks), nameof(UpdateBody));
+        _poison = false;
+        _transpilerRuns = _hintCalls = _postfixCalls = 0;
+        try
+        {
+            foreign.Patch(leaf, transpiler: new HarmonyMethod(typeof(KeyHintsCallerChecks), nameof(PoisonTranspiler)));
+            int initialRuns = _transpilerRuns;
+            if (initialRuns == 0) throw new Exception("Poison fixture was not installed.");
+            _poison = true;
+            own.Patch(caller, postfix: new HarmonyMethod(typeof(KeyHintsCallerChecks), nameof(CallerPostfix)));
+            caller.Invoke(null, null);
+            if (_transpilerRuns != initialRuns || _hintCalls != 1 || _postfixCalls != 1)
+                throw new Exception("Caller patch rebuilt hints or lost post-update ordering.");
+            own.UnpatchSelf();
+            caller.Invoke(null, null);
+            if (_transpilerRuns != initialRuns || _hintCalls != 2 || _postfixCalls != 1)
+                throw new Exception("Caller cleanup rebuilt hints or retained its postfix.");
+            if (Harmony.GetPatchInfo(leaf)?.Transpilers.Count(p => p.owner == foreign.Id) != 1)
+                throw new Exception("Caller cleanup removed the unrelated hint patch.");
+
+            // Positive failure control: touching the leaf really does rerun the poison.
+            bool threw = false;
+            try { probe.Patch(leaf, prefix: new HarmonyMethod(typeof(KeyHintsCallerChecks), nameof(NoOpPrefix))); }
+            catch (Exception ex) when (ex.ToString().Contains("intentional hint transpiler failure", StringComparison.Ordinal))
+            { threw = true; }
+            if (!threw || _transpilerRuns <= initialRuns)
+                throw new Exception("Poison fixture did not reject a direct hint rebuild.");
+        }
+        finally
+        {
+            _poison = false;
+            probe.UnpatchSelf();
+            own.UnpatchSelf();
+            foreign.UnpatchSelf();
+        }
+        Console.WriteLine("PASS: KeyHints.Update caller ordering and DiveIn-only install/cleanup leave a poisoned UpdateHints transpiler untouched (managed surrogates; no Unity execution).");
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UpdateBody() => HintsBody();
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void HintsBody() => _hintCalls++;
+    private static void CallerPostfix()
+    {
+        if (_hintCalls != _postfixCalls + 1) throw new Exception("Postfix ran before hints.");
+        _postfixCalls++;
+    }
+    private static void NoOpPrefix() { }
+    private static IEnumerable<CodeInstruction> PoisonTranspiler(IEnumerable<CodeInstruction> code)
+    {
+        _transpilerRuns++;
+        if (_poison) throw new InvalidOperationException("intentional hint transpiler failure");
+        return code;
+    }
 }
 
 // Supply real BepInEx entries without initializing the plugin/ServerSync in a non-Unity process.

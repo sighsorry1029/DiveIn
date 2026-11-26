@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.11
+
+- Updated the build and compatibility checks for Valheim 1.0.30.
+- Moved DiveIn's key-hint refresh to run after `KeyHints.Update`. This avoids rerunning other mods' failing `UpdateHints` transpilers when DiveIn installs or removes its patches, preventing the cascading initialization failure seen with CaptainValheim 1.1.1. CaptainValheim's own error still requires its own update; no foreign patches are removed.
+- Added regression checks for hint-update ordering and patch cleanup. Existing equipment, diving and Path of Valheiman rules are unchanged; the modern PoV integration was checked against 6.0.16 in the isolated test host.
+
 ## 1.2.10
 
 - With supported versions of Path of Valheiman, you no longer need **Combat in the Depths** to equip, draw, or use permitted items while swimming. DiveIn's existing blacklist or whitelist applies before learning the node and after a refund. No new setting is required; DiveIn does not change the skill tree or refund points.

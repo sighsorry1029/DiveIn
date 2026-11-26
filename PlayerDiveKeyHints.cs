@@ -215,8 +215,10 @@ internal static class PlayerDiveKeyHints
     }
 
     [HarmonyPostfix]
-    [HarmonyPatch(typeof(KeyHints), "UpdateHints")]
-    private static void KeyHintsUpdateHintsPostfix(KeyHints __instance)
+    // Update runs UpdateHints before input-layout handling. Hook the caller so our
+    // install/cleanup does not rebuild other mods' UpdateHints transpilers.
+    [HarmonyPatch(typeof(KeyHints), "Update")]
+    private static void KeyHintsUpdatePostfix(KeyHints __instance)
     {
         UpdateDiveHints(__instance);
     }

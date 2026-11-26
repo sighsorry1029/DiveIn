@@ -1,6 +1,26 @@
 # DiveIn compatibility checks
 
-Current target: Valheim **1.0.21**, Windows x64 client build **26249040** and dedicated-server build **26266951**. Dated results below are historical and apply only to their stated versions.
+Current target: Valheim **1.0.30**, Windows x64 client build **26870846** and dedicated-server build **26870897**. Dated results below are historical and apply only to their stated versions.
+
+## Valheim 1.0.30 and KeyHints failure isolation (2026-11-26)
+
+- The supplied `sighsigh` log shows CaptainValheim 1.1.1 failing before DiveIn starts. Its transpiler expects nine direct combat-hint visibility writes in `KeyHints.UpdateHints`; 1.0.30 delegates them to `DisableAll/DisableAllExcept`. Installing or removing another patch on that method reruns the failing transpiler.
+- DiveIn now updates its hints after `KeyHints.Update`, whose original body calls `UpdateHints` once before input-layout handling. This preserves the per-frame update and avoids rebuilding the other method's patch chain during DiveIn installation/cleanup. Awake/settings hooks and UI cleanup are unchanged. No foreign patch is removed; CaptainValheim's own failure still requires its own update.
+- Original 1.0.21/1.0.30 client/server comparison found no further required source change for equipment, swimming, creature movement, camera, water visuals or the existing network access. The final merged DLL has no references to the three removed Managed libraries. Original game references and the existing vendored ServerSync are retained; no publicizing or library replacement.
+- Debug build with `DeployToGame=true` and verifier build passed with zero warnings/errors. Final Debug and Steam-installed DLL SHA-256: `9A13B4AC6CC3E13E6BB62F0D5A84653ED9B4C21D05107672102E797AF45977EB`. Mod version remains **1.2.10**. Gale profile DLLs, Release DLL/ZIPs and publication settings were not changed.
+- Separate 1.0.30 client/server checks passed: 567 game member operands, 38 cached accessors, 53 patch methods / 38 targets, both equipment matchers, 26 HUD/config cases and 21 equipment-list cases. The new caller test checks original IL order and managed surrogate install/execution/cleanup with a failing foreign leaf transpiler; a direct leaf rebuild is the failure control. The unchanged Release DLL is rejected for its old hook.
+- Supplied PoV **6.0.16**, profile `sighsigh`, SHA-256 `EE9454B56868FCC17FCC12B667C739AB33A35D364B40B4AAF551D76EF5FC27ED`, passes the existing modern contract/composition tests. The node is still not required; the supplied identity is evidence, not an allowlist.
+- These are static/.NET 9 HarmonyX 2.16 isolated checks, not Unity execution. Test in-game: startup with the affected mod set, Full/FastSwimOnly/Off hints, keyboard/gamepad/F9 changes, tools/bows while swimming, menu/death/world reload, underwater dungeon camera transitions and host/remote ownership. No actual game, dedicated session or rendering test was performed. The logged profile and installed build core report BepInEx 5.4.23.5; the manifest already requires pack 5.4.2360 (runtime 5.4.23.6). This older runtime is not the cause of the missing visibility writes, nor is it validation of the required runtime.
+
+Detailed comparison scope and original snapshot paths: `C:\Users\blizz\.codex\references\valheim\comparisons\1.0.21--1.0.30-divein-20261126\README.md`.
+
+### Release 1.2.11 validation (2026-11-26)
+
+- The explicit `SetVersion` target updated `ModVersion` and the source manifest together to **1.2.11**. `dotnet build DiveIn.sln -c Release` passed with zero warnings/errors, including merging and version validation; final assembly version **1.2.11.0**.
+- The final Release DLL passed both original 1.0.30 client/server checks with supplied PoV 6.0.16, including the new KeyHints caller/failure-isolation test. This does not establish actual Unity or multiplayer execution, or repair CaptainValheim itself.
+- `bin/Release/DiveIn.dll` SHA-256: `305761D5C47C4E30DD61A7C2337A6D90A5829E4224C6B9A8E93331B08A48BD2D`.
+- `Thunderstore/DiveIn_v1.2.11.zip` SHA-256: `8B2E5D0A3458FA3C187C9768B6754940729D00B43053629FEC952737A6E506C1`. Six expected entries, all matching their source hashes; manifest version **1.2.11** and BepInExPack dependency **5.4.2360** verified.
+- `Nexus/DiveIn_v1.2.11.zip` SHA-256: `2FC73265F26F46CCEE1C3D56C90630CAC42064ED0BA5F991BD1457014EC9CBE7`. Only the final DLL and license, both matching their source hashes. No game or PoV DLLs packaged. No additional local-game deployment or uploader/publication inspection during this release task.
 
 ## Water equipment without PoV node investment (1.2.10)
 
@@ -35,8 +55,8 @@ The mod compiles against original game DLLs, not publicized assemblies.
 
 ```powershell
 dotnet build .\DiveIn.sln -c Debug -p:DeployToGame=true
-dotnet run --project .\Verification\CompatibilityChecks.csproj -- .\bin\Debug\DiveIn.dll 'C:\Users\blizz\.codex\references\valheim\snapshots\client-b26249040-windows-x64-20261029T094619Z-depot-restored\original\valheim_Data\Managed' 'C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core'
-dotnet run --project .\Verification\CompatibilityChecks.csproj -- .\bin\Debug\DiveIn.dll 'C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26266951-windows-x64-20261029T094713Z-depot-restored\original\valheim_server_Data\Managed' 'C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core'
+dotnet run --project .\Verification\CompatibilityChecks.csproj -- .\bin\Debug\DiveIn.dll 'C:\Users\blizz\.codex\references\valheim\snapshots\client-b26870846-windows-x64-20261125T102540Z\original\valheim_Data\Managed' 'C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core'
+dotnet run --project .\Verification\CompatibilityChecks.csproj -- .\bin\Debug\DiveIn.dll 'C:\Users\blizz\.codex\references\valheim\snapshots\dedicated-server-b26870897-windows-x64-20261125T102540Z-depot-restored\original\valheim_server_Data\Managed' 'C:\Program Files (x86)\Steam\steamapps\common\Valheim\BepInEx\core'
 ```
 
 Use a separate process per target. These archived original Managed directories pin the game inputs even after Steam updates; installed directories may be substituted after confirming the target version. No game DLL is executed as an application or modified by these checks. Supply an optional fourth argument pointing to an existing original `PathOfValheiman.dll` to check its actual transpiler composition. Without that argument, the verifier explicitly skips that check but still runs the synthetic API/policy cases. The previously supplied `asdfafd` profile DLL is absent as of 2026-10-29; an old successful PoV result is not evidence for the current installed combination.
