@@ -13,10 +13,11 @@ namespace ServerSyncModTemplate;
 [BepInDependency(PathOfValheimanCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInIncompatibility("Searica.Valheim.UnderTheSea")]
 [BepInIncompatibility("blacks7ar.VikingsDoSwim")]
+[BepInIncompatibility("blacks7ar.WieldEquipmentWhileSwimming")]
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.2.11";
+    internal const string ModVersion = "1.2.12";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 

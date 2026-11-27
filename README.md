@@ -1,52 +1,47 @@
 # DiveIn
 
-Dive below the surface to use tools and fight while swimming. Serpents and other configured creatures can follow you down.
+Dive to use a hammer on the seabed or fight while swimming. Serpents and other configured creatures can follow you below the surface.
 
 ![A serpent chasing a swimmer](https://i.ibb.co/xKPFy4bv/serpentchase.gif)
 
-*Serpent in pursuit.*
+*A serpent gives chase.*
 
 ![A serpent following the player underwater](https://i.ibb.co/pHZrL1W/serpentchase2.gif)
 
-*The chase continues underwater.*
+*Diving beneath it doesn't end the fight.*
+
+![An idle creature swimming underwater](https://i.ibb.co/tpjzD9NN/Idle.gif)
+
+*Between encounters, creatures patrol underwater.*
+
+![An underwater creature patrolling at depth](https://i.ibb.co/hxdbQ6dg/idle2.gif)
+
+*Each group stays within its patrol depth range.*
+
+![An underwater fish chase](https://i.ibb.co/YBx60Bsw/fishchase.gif)
+
+*The creature config includes examples for RtDOcean.*
 
 ## Settings
 
-Player settings are in `BepInEx/config/sighsorry.DiveIn.cfg`. In multiplayer, each player chooses their own controls and HUD. The server supplies the equipment, balance, and visibility settings.
+For multiplayer, install DiveIn on the host or dedicated server and on each player's client. Settings are in `BepInEx/config/sighsorry.DiveIn.cfg`. Controls and HUD preferences are personal; the server sets the gameplay rules.
 
-### Controls and HUD
+- **Controls and HUD:** Left Ctrl dives and Space rises (Crouch and Jump on a gamepad). Run toggles Fast Swim; choose `Press` in `Fast Swim Input Mode` to hold Run instead. Set `Swim HUD Mode` to `Full` for controls and status, `FastSwimOnly` for status alone, or `Off`.
+- **Equipment:** In `Water Equipment Mode`, the default `Blacklist` keeps listed items restricted while swimming; an empty list excludes nothing. Switch to `Whitelist` and enter `Hammer, Hoe` in `Water Equipment Whitelist` to allow just those tools. An empty whitelist grants no exceptions.
+- **Speed and stamina:** Fast Swim doubles speed and moving stamina cost by default. Tune them separately, or set `Fast Swim Speed Multiplier` to `1` to disable it. Depth can increase stamina drain even while you're still.
+- **Recovery:** By default, stamina regenerates at half speed on the surface and not at all underwater. Raise `Midwater Stamina Regen Rate` to recover during a dive. Eitr has separate surface and underwater rates.
+- **Combat and visibility:** Underwater shots start with half their normal speed, lifetime, and damage. Each multiplier can be changed independently. For a brighter or clearer dive, lower `Darkness Factor` or `Murkiness Factor`.
 
-In **2 - Player Diving**:
-
-- `Dive Descend Key` and `Dive Ascend Key` default to Left Ctrl and Space. On a gamepad, diving uses Crouch and rising uses Jump.
-- `Fast Swim Input Mode` defaults to `Toggle`: tap Run to switch Fast Swim on or off. Choose `Press` to swim faster only while holding Run.
-- `Swim HUD Mode` defaults to `Full`, showing dive controls and Fast Swim status below the stamina bar. Choose `FastSwimOnly` for just the status or `Off` to hide the HUD without changing how you swim.
-
-### Equipment in water
-
-In **2 - Player Diving**, `Water Equipment Mode` selects which list to use. Enter comma-separated item prefab names. Switching modes keeps both lists.
-
-- `Blacklist` (default): only items in `Water Equipment Blacklist` keep their swimming restriction. Leave it empty to exclude nothing.
-- `Whitelist`: only items in `Water Equipment Whitelist` get a swimming exception. Use `Hammer, Hoe` to allow just those tools. An empty whitelist grants no exceptions.
-
-### Swimming and combat
-
-- **Natural recovery:** In `3 - Regen Rate`, stamina defaults to 50% of normal recovery at the surface and 0% underwater. Raise `Midwater Stamina Regen Rate` above zero to recover stamina while submerged. Eitr is tuned separately: 70% at the surface and 30% underwater by default.
-- **Stamina cost:** In `4 - Stamina Drain`, depth means how far the swimmer is below the surface. Set `Midwater Idle Stamina Drain Per Depth` to zero to remove idle drain, or `Swim Stamina Drain Multiplier Per Depth` to zero to remove the extra cost of moving at depth.
-- **Speed:** In `5 - Swim Speed`, Fast Swim doubles both speed and moving stamina cost by default. Set `Fast Swim Speed Multiplier` to `1` to disable Fast Swim, or change `Fast Swim Stamina Drain Multiplier` to tune its cost without changing speed. Fast Swim is unavailable while encumbered.
-- **Projectiles:** In `6 - Underwater Projectiles`, lifetime, speed, and damage each default to `0.5` for player projectiles fired underwater. Set any multiplier to `1` to leave that stat unchanged. The reduction applies once, not again to child projectiles.
-- **Visibility:** In `2 - Player Diving`, `Darkness Factor` controls how quickly the view darkens with depth; `Murkiness Factor` controls how quickly fog thickens. Lower the corresponding value for a brighter or clearer dive.
-
-### Creature diving
-
-Edit `BepInEx/config/DiveIn.yaml` on the host or server. Each group lists creature prefab names and their patrol depths. For example, change `passive_max_depth` in `surface_patrol` to set how deep its creatures patrol when not chasing a target. The generated file includes comments and more examples; connected players use the server's settings.
+**Creature diving** is configured separately in `BepInEx/config/DiveIn.yaml` on the host or server. Assign creatures to groups to set their patrol depths and how they pursue a target. Groups can also retreat from shallow water or stay at their spawn depth instead of floating up when they first appear.
 
 ## Compatibility
 
-With supported versions of **Path of Valheiman**, DiveIn's equipment list replaces PoV's melee-only swimming rules. You do not need **Combat in the Depths**; learning or refunding it does not change which items you can use. If DiveIn cannot recognize PoV's water-combat patches, PoV's rules stay in effect.
+With supported versions of **Path of Valheiman**, DiveIn's equipment list applies without the *Combat in the Depths* node. If DiveIn doesn't recognize PoV's water-combat patches, PoV keeps its own rules.
+
+DiveIn cannot be loaded alongside **UnderTheSea**, **VikingsDoSwim**, or **WieldEquipmentWhileSwimming**. Disable those plugins in your profile to use DiveIn.
 
 ## Credits
 
 Player diving is adapted from [UnderTheSea](https://github.com/searica/UnderTheSea).
 
-[Source code](https://github.com/sighsorry1029/DiveIn) · [Build from source (developers)](https://github.com/sighsorry1029/DiveIn/blob/main/Verification/README.md)
+[GitHub repository](https://github.com/sighsorry1029/DiveIn)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.12
+
+- Marked WieldEquipmentWhileSwimming as incompatible because both plugins change how equipment works while swimming. If both are enabled, BepInEx skips DiveIn. Disable WieldEquipmentWhileSwimming to use DiveIn.
+- Restored the three missing GIFs at their original URLs, bringing the README gallery back to five. Simplified the settings and compatibility guide and updated the package description.
+
 ## 1.2.11
 
 - Updated the build and compatibility checks for Valheim 1.0.30.
