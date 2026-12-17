@@ -7,7 +7,7 @@ using Mono.Cecil;
 
 // Managed policy and Harmony-composition checks only; original game DLLs remain untouched.
 // Synthetic engine state and safe game bodies avoid Unity/world/inventory execution.
-internal static class PathOfValheimanChecks
+internal static partial class PathOfValheimanChecks
 {
     private const BindingFlags Static = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
     private const string PovId = "treextr.pathofvalheiman", ModId = "sighsorry.DiveIn", HookId = ModId + ".PoV";
@@ -81,6 +81,7 @@ internal static class PathOfValheimanChecks
             Assert(!_compat.GetFields(Static).Any(f => f.Name is "_isMeleeWeapon" or "_allowsAttack" or "_keepsHandInWater" or "_shouldHideWithSwimming"), "Legacy policy delegates remain");
             CheckPolicies(isolate);
             CheckContracts();
+            CheckImpactfulSkills(mod, module, isolate, povPath);
             if (povPath == null)
             {
                 Console.WriteLine("SKIP: supplied modern PoV integration (provide fourth DLL argument).");

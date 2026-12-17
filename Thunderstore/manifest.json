@@ -1,6 +1,6 @@
 {
   "name": "Dive_In",
-  "version_number": "1.2.12",
+  "version_number": "1.2.13",
   "website_url": "https://discord.gg/jkcJCq2sK5",
   "description": "Dive to use tools and fight underwater while serpents follow you below the surface. Choose which items work in water, set creature patrol depths, and tune Fast Swim speed, stamina and eitr recovery, projectile damage, and underwater visibility.",
   "dependencies": [

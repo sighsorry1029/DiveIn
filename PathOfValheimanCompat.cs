@@ -132,6 +132,8 @@ internal static class PathOfValheimanCompat
 
     private static void ValidatePatchSet(bool checkDiveIn)
     {
+        if (checkDiveIn && !ImpactfulSkillsCompat.Available)
+            throw new InvalidOperationException("incomplete ImpactfulSkills equipment integration");
         if (_contracts.Length != 5) throw new InvalidOperationException("Incomplete PoV contract");
         var snapshot = checkDiveIn ? new Patches[8] : null;
         for (int index = 0; index < _contracts.Length; index++)
@@ -260,6 +262,9 @@ internal static class PathOfValheimanCompat
         return code;
     }
 
+    internal static bool IsOriginalGate(CodeInstruction instruction, bool equip) =>
+        (equip ? _originalEquip?.Method : _originalHide?.Method) is { } method && instruction.Calls(method);
+
     internal static IEnumerable<CodeInstruction> RewriteEquipmentGate(IEnumerable<CodeInstruction> instructions, bool equip)
     {
         List<CodeInstruction> code = instructions.ToList();
@@ -306,6 +311,7 @@ internal static class PathOfValheimanCompat
 
     internal static bool CanRestoreHiddenItems(Player player)
     {
+        if (!ImpactfulSkillsCompat.Available) return false;
         if (!Installed) return true;
         return IsTakingOver(player) && (GameAccess.HiddenRightItem(player) != null || GameAccess.HiddenLeftItem(player) != null)
             && !WaterEquipmentPatches.HasWaterRestrictedHandItem(player)
@@ -337,6 +343,7 @@ internal static class PathOfValheimanCompat
     }
 
     internal static bool ShouldBlockAttack(Player player, ItemDrop.ItemData weapon) =>
-        IsTakingOver(player) && player.IsSwimming() && !player.IsOnGround() && ValidateForAction()
+        (Installed ? IsTakingOver(player) : ImpactfulSkillsCompat.IsTakingOver(player))
+        && player.IsSwimming() && !player.IsOnGround() && (!Installed || ValidateForAction())
         && (WaterEquipmentPatches.IsWaterRestrictedItem(weapon) || WaterEquipmentPatches.HasWaterRestrictedHandItem(player));
 }

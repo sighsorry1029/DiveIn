@@ -1,6 +1,18 @@
 # DiveIn compatibility checks
 
-Current target: Valheim **1.0.30**, Windows x64 client build **26870846** and dedicated-server build **26870897**. Dated results below are historical and apply only to their stated versions.
+Current target: Valheim **1.0.32**, Windows x64. Dated results below are historical and apply only to their stated versions.
+
+## ImpactfulSkills and optional PoV checks
+
+Build `Verification/CompatibilityChecks.csproj` and run the verifier separately for the original client and dedicated-server Managed directories. Set `DIVEIN_IMPACTFULSKILLS_DLL` to the absolute path of the original optional plugin. Pass the original PoV DLL as the optional fourth argument to check both orders of the two mods' transpilers.
+
+```powershell
+dotnet Verification/bin/Debug/net9.0/CompatibilityChecks.dll bin/Release/DiveIn.dll $managed $core $povDll
+```
+
+The checks use the real equipment and redraw transpilers against game IL, then exercise the skill mod's attack prefix in an isolated managed host. Player identity, engine state and remote item predicates are substituted. Missing, duplicated or redirected checks must not enable a partial takeover. The reference builds (ImpactfulSkills 0.28.0, PoV 7.5.7) are test inputs, not runtime version requirements.
+
+In game, compare swimming above and below the skill thresholds, with the skill equipment options on and off. Test a permitted tool, a blocked hand item, a mixed hidden pair, a bow and a thrown secondary attack with each list mode. Verify grounded behavior and other players independently. No optional DLL is required for the normal build or bundled in DiveIn.
 
 ## Valheim 1.0.30 and KeyHints failure isolation (2026-11-26)
 

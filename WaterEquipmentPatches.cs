@@ -42,14 +42,17 @@ internal static class WaterEquipmentPatches
     }
 
     [HarmonyTranspiler]
-    [HarmonyAfter(PathOfValheimanCompat.PluginGuid)]
+    [HarmonyAfter(PathOfValheimanCompat.PluginGuid, ImpactfulSkillsCompat.PluginGuid)]
     [HarmonyPatch(typeof(Humanoid), "UpdateEquipment")]
     private static IEnumerable<CodeInstruction> HumanoidUpdateEquipmentTranspiler(IEnumerable<CodeInstruction> instructions)
     {
+        if (ImpactfulSkillsCompat.HasEquipment)
+            instructions = ImpactfulSkillsCompat.Rewrite(instructions, ImpactfulSkillsCompat.Gate.Hide);
         if (PathOfValheimanCompat.Installed)
         {
             return PathOfValheimanCompat.RewriteEquipmentGate(instructions, equip: false);
         }
+        if (ImpactfulSkillsCompat.HasEquipment) return instructions;
 
         return InsertWaterEquipmentBypass(
             instructions,
@@ -62,14 +65,17 @@ internal static class WaterEquipmentPatches
     }
 
     [HarmonyTranspiler]
-    [HarmonyAfter(PathOfValheimanCompat.PluginGuid)]
+    [HarmonyAfter(PathOfValheimanCompat.PluginGuid, ImpactfulSkillsCompat.PluginGuid)]
     [HarmonyPatch(typeof(Humanoid), nameof(Humanoid.EquipItem))]
     private static IEnumerable<CodeInstruction> HumanoidEquipItemTranspiler(IEnumerable<CodeInstruction> instructions)
     {
+        if (ImpactfulSkillsCompat.HasEquipment)
+            instructions = ImpactfulSkillsCompat.Rewrite(instructions, ImpactfulSkillsCompat.Gate.Equip);
         if (PathOfValheimanCompat.Installed)
         {
             return PathOfValheimanCompat.RewriteEquipmentGate(instructions, equip: true);
         }
+        if (ImpactfulSkillsCompat.HasEquipment) return instructions;
 
         return InsertWaterEquipmentBypass(
             instructions,
@@ -81,6 +87,14 @@ internal static class WaterEquipmentPatches
                 Transpilers.EmitDelegate((Func<Humanoid, ItemDrop.ItemData, bool>)ShouldKeepWaterRestrictionForEquipItem)
             });
     }
+
+    [HarmonyTranspiler]
+    [HarmonyAfter(ImpactfulSkillsCompat.PluginGuid)]
+    [HarmonyPatch(typeof(Player), "Update")]
+    private static IEnumerable<CodeInstruction> PlayerUpdateTranspiler(IEnumerable<CodeInstruction> instructions) =>
+        ImpactfulSkillsCompat.HasEquipment
+            ? ImpactfulSkillsCompat.Rewrite(instructions, ImpactfulSkillsCompat.Gate.Redraw)
+            : instructions;
 
     [HarmonyPrefix]
     [HarmonyPatch(typeof(Player), "Update")]

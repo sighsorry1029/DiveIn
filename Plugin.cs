@@ -11,13 +11,14 @@ namespace ServerSyncModTemplate;
 
 [BepInPlugin(ModGUID, ModName, ModVersion)]
 [BepInDependency(PathOfValheimanCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
+[BepInDependency(ImpactfulSkillsCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInIncompatibility("Searica.Valheim.UnderTheSea")]
 [BepInIncompatibility("blacks7ar.VikingsDoSwim")]
 [BepInIncompatibility("blacks7ar.WieldEquipmentWhileSwimming")]
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.2.12";
+    internal const string ModVersion = "1.2.13";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 
@@ -59,7 +60,9 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
             InitializeMonsterDiveYaml();
 
             PathOfValheimanCompat.Initialize();
+            ImpactfulSkillsCompat.Initialize();
             _harmony.PatchAll(Assembly.GetExecutingAssembly());
+            ImpactfulSkillsCompat.CompleteInitialization();
             PathOfValheimanCompat.CompleteInitialization();
             PathOfValheimanCompat.Maintain();
             DiveLocalization.Register();
@@ -102,6 +105,7 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         _isShuttingDown = true;
         TryCleanup(PathOfValheimanCompat.Reset, "Path of Valheiman integration");
         TryCleanup(_harmony.UnpatchSelf, "Harmony patches");
+        TryCleanup(ImpactfulSkillsCompat.Reset, "ImpactfulSkills integration");
         TryCleanup(
             () =>
             {

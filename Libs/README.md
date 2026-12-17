@@ -1,4 +1,12 @@
-# Vendored ServerSync compatibility repair
+# Vendored ServerSync
+
+DiveIn embeds the pinned `valheim-1.0.32-r2` build of [ServerSync](https://github.com/blaxxun-boop/ServerSync/tree/c57c2aa54e07cdcc7630d6068699ea781622323e) ([MIT-0](ServerSync.LICENSE.txt)).
+SHA-256: `B4228FF5275B02FB5EF3E939FB798B10E4178F84C565CEE6DC0373731A653F72`.
+The baseline manifest and source diff are under `%USERPROFILE%\.codex\references\valheim\integrations\serversync\versions\valheim-1.0.32-r2`.
+
+The project references this DLL and ILRepack embeds its output copy. Do not install it as a separate plugin or apply the old repair script to this build. The new connection buffer preserves message ordering and avoids retaining temporary PlayFab queues. Config keys, locking, version checks and the `MonsterDiveYaml` wire identifier are unchanged.
+
+## Historical 1.0.7 repair
 
 `ServerSync.dll` retains assembly version 1.0.0.0 and the original configuration/RPC implementation.
 For Valheim 1.0.7, exactly three `ldsfld Int64 ZRoutedRpc::Everybody` instructions were replaced with `ldc.i8 0`, matching the original game's new public constant. This is not an upstream library upgrade.

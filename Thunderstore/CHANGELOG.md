@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.13
+
+- Fixed a conflict with ImpactfulSkills that prevented DiveIn's water equipment list from applying. The blacklist or whitelist now controls equipping, keeping and drawing items and using ranged weapons in water. ImpactfulSkills still controls its own swimming speed and stamina bonuses.
+- Updated the bundled ServerSync library to avoid leaving temporary work queues behind after repeated connections.
+
+Update the server and all clients together. No configuration changes are needed.
+
 ## 1.2.12
 
 - Marked WieldEquipmentWhileSwimming as incompatible because both plugins change how equipment works while swimming. If both are enabled, BepInEx skips DiveIn. Disable WieldEquipmentWhileSwimming to use DiveIn.
