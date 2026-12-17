@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- Reworked the view from below the surface. Distant water now fades into the haze instead of ending in a visible square, and nearby waves follow Valheim's wind and swells.
+- Fixed the camera briefly breaking through wave troughs while the swimmer was still underwater.
+- Added moving sunlight patterns on the shallow seabed, drifting particles, and bubbles when you dive or move with Fast Swim. The sunlight patterns fade with depth and disappear at night and in wet weather.
+- Underwater fog now follows changes in weather and time of day. `Darkness Factor` and `Murkiness Factor` use the camera's depth below the local water surface.
+
+Update the server and all clients together. The new visuals are included in the DLL. No configuration changes are needed.
+
 ## 1.2.13
 
 - Fixed a conflict with ImpactfulSkills that prevented DiveIn's water equipment list from applying. The blacklist or whitelist now controls equipping, keeping and drawing items and using ranged weapons in water. ImpactfulSkills still controls its own swimming speed and stamina bonuses.

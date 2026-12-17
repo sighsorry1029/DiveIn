@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'ValheimGameTestHost' and '$(Role)' == 'Client' and '$(DiveInUnderwaterProbe)' == '1'">
+    <Compile Include="$(MSBuildThisFileDirectory)Verification/UnderwaterProbe.cs.txt"/>
+  </ItemGroup>
+</Project>

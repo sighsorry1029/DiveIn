@@ -8,6 +8,7 @@
     <GamePath Condition="'$(GamePath)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Valheim</GamePath>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="..\UnitySource\divein_underwater" Link="divein_underwater" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="BepInEx">
       <HintPath>$(GamePath)\BepInEx\core\BepInEx.dll</HintPath>
       <Private>false</Private>

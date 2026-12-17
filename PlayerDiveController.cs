@@ -72,6 +72,7 @@ internal sealed class PlayerDiveController : MonoBehaviour
     private bool _surfaceRotationLevelingActive;
     private bool _underwaterMovementActive;
     private bool _fastSwimEnabled;
+    private int _lastVerticalStrokeFrame = -1;
     private bool _hasSwimSpeedOverride;
     private float _originalSwimSpeed;
     private float _activeSwimRunStaminaDrainMultiplier = 1f;
@@ -108,6 +109,7 @@ internal sealed class PlayerDiveController : MonoBehaviour
         if (LocalInstance == this)
         {
             LocalInstance = null;
+            UnderwaterVisualState.ResetAll();
         }
     }
 
@@ -306,6 +308,11 @@ internal sealed class PlayerDiveController : MonoBehaviour
     {
         return CanUseFastSwim() && _fastSwimEnabled;
     }
+
+    // UpdateSwimming restores the original move direction before camera rendering.
+    // Remember an actual vertical stroke without polling the input bindings twice.
+    internal bool HasSwimInput() =>
+        _lastVerticalStrokeFrame == Time.frameCount || Player.GetMoveDir().sqrMagnitude >= 0.01f;
 
     internal bool CanUseFastSwim()
     {
@@ -551,6 +558,7 @@ internal sealed class PlayerDiveController : MonoBehaviour
 
     internal void Dive(float dt, bool ascend)
     {
+        _lastVerticalStrokeFrame = Time.frameCount;
         Player.SetMoveDir(GetDiveDirection(ascend));
         if (ascend)
         {

@@ -269,7 +269,7 @@ public partial class ServerSyncModTemplatePlugin
             "Darkness Factor",
             DefaultUnderwaterDarknessFactor,
             new ConfigDescription(
-                "Underwater darkness added per meter of swim depth. 1 means 1% per meter, so 30m gives 30%.",
+                "Underwater darkness per meter below the surface at the camera. 1 means 1% per meter, so 30m gives 30%.",
                 new AcceptableValueRange<float>(0f, 3f),
                 new ConfigurationManagerAttributes { Order = 92 }),
             synchronizedSetting: true);
@@ -278,7 +278,7 @@ public partial class ServerSyncModTemplatePlugin
             "Murkiness Factor",
             DefaultUnderwaterVisibilityFalloff,
             new ConfigDescription(
-                "Underwater fog density added per meter of swim depth. 1 means 1% per meter, so 30m adds 30%.",
+                "Extra fog density per meter below the surface at the camera. 1 adds 0.01 per meter, so 30m adds 0.30.",
                 new AcceptableValueRange<float>(0f, 3f),
                 new ConfigurationManagerAttributes { Order = 91 }),
             synchronizedSetting: true);

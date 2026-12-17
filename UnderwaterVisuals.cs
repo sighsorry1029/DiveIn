@@ -33,19 +33,8 @@ internal static class UnderwaterVisualState
         gameCamera.m_minWaterDistance = _appliedMinWaterDistance;
     }
 
-    internal static void ApplyFogOverride(PlayerDiveController diver)
+    internal static float ApplyFogOverride(float cameraDepth)
     {
-        if (EnvMan.instance == null)
-        {
-            return;
-        }
-
-        EnvSetup currentEnvironment = EnvMan.instance.GetCurrentEnvironment();
-        if (currentEnvironment == null)
-        {
-            return;
-        }
-
         Color currentFogColor = RenderSettings.fogColor;
         float currentFogDensity = RenderSettings.fogDensity;
         if (!_fogOverrideActive)
@@ -67,22 +56,27 @@ internal static class UnderwaterVisualState
             }
         }
 
-        bool isNight = EnvMan.IsNight();
-        Color waterColor = !isNight ? currentEnvironment.m_fogColorDay : currentEnvironment.m_fogColorNight;
-        waterColor.a = 1f;
+        // Preserve EnvMan's interpolated weather and dawn/dusk rather than selecting a day/night preset.
+        float deep = 1f - Mathf.Exp(-cameraDepth * 0.065f);
+        Color water = Color.Lerp(_originalFogColor, Color.white * _originalFogColor.grayscale, 0.8f);
+        Color tint = Color.Lerp(new Color(0.89f, 1f, 0.96f), new Color(0.7f, 0.84f, 0.93f), deep);
         float brightnessMultiplier = 1f - Mathf.Clamp01(
-            diver.Player.m_swimDepth * ServerSyncModTemplatePlugin.GetUnderwaterDarknessFactor());
-        _appliedFogColor = new Color(
-            waterColor.r * brightnessMultiplier,
-            waterColor.g * brightnessMultiplier,
-            waterColor.b * brightnessMultiplier,
-            waterColor.a);
+            cameraDepth * ServerSyncModTemplatePlugin.GetUnderwaterDarknessFactor());
+        _appliedFogColor = water * tint * brightnessMultiplier;
+        _appliedFogColor.a = 1f;
         _appliedFogDensity = Mathf.Max(
             0f,
-            (!isNight ? currentEnvironment.m_fogDensityDay : currentEnvironment.m_fogDensityNight)
-            + (diver.Player.m_swimDepth * ServerSyncModTemplatePlugin.GetUnderwaterVisibilityFalloff()));
+            _originalFogDensity + cameraDepth * ServerSyncModTemplatePlugin.GetUnderwaterVisibilityFalloff());
         RenderSettings.fogColor = _appliedFogColor;
         RenderSettings.fogDensity = _appliedFogDensity;
+        return brightnessMultiplier;
+    }
+
+    internal static void Release()
+    {
+        ResetCamera();
+        ResetFog();
+        UnderwaterSurfaceRenderer.Release();
     }
 
     internal static void ResetAll()
@@ -153,50 +147,48 @@ internal static class UnderwaterCameraPatches
         return diver.TryGetSubmergedTeleportWaterLevel(out waterLevel);
     }
 
-    private static bool IsCameraUnderwater(Camera camera, float waterLevel)
+    private static float SampleDepth(Vector3 position, float fallbackLevel, out WaterVolume? volume)
     {
-        return camera.transform.position.y < waterLevel;
+        // Pick the highest surface afresh where two zones overlap. The volume can
+        // briefly be absent while restoring a submerged dungeon transition.
+        volume = null;
+        float level = Floating.GetWaterLevel(position, ref volume);
+        return (level > -10000f ? level : fallbackLevel) - position.y;
     }
 
-    private static void ClampSubmergedCameraBelowSurface(
-        GameCamera gameCamera,
-        PlayerDiveController diver,
-        float waterLevel)
+    private static float ClampSubmergedCameraBelowSurface(
+        GameCamera gameCamera, Camera camera, Player player, float waterLevel, out WaterVolume? volume)
     {
-        Camera? camera = GameAccess.Camera(gameCamera);
-        if (camera == null || diver.Player.m_eye == null)
-        {
-            return;
-        }
-
-        Vector3 eyePosition = diver.Player.m_eye.position;
-        float eyeDepth = waterLevel - eyePosition.y;
-        if (eyeDepth <= 0f)
-        {
-            return;
-        }
-
-        float clearance = Mathf.Min(
-            UnderwaterCameraSurfaceClearance,
-            eyeDepth * 0.5f);
-        float maximumCameraY = waterLevel - clearance;
         Transform cameraTransform = camera.transform;
-        Vector3 cameraPosition = cameraTransform.position;
-        if (cameraPosition.y <= maximumCameraY)
-        {
-            return;
-        }
+        Vector3 position = cameraTransform.position;
+        float depth = SampleDepth(position, waterLevel, out volume);
+        if (depth >= UnderwaterCameraSurfaceClearance || player.m_eye == null) return depth;
 
-        float verticalSpan = cameraPosition.y - eyePosition.y;
-        if (verticalSpan <= 0f)
-        {
-            return;
-        }
+        // A wave trough can expose the camera even if it is below the swimmer's
+        // waterline. Stay on the already collision-tested eye-to-camera segment.
+        Vector3 eye = player.m_eye.position;
+        float eyeDepth = SampleDepth(eye, waterLevel, out WaterVolume? eyeVolume);
+        float clearance = Mathf.Min(UnderwaterCameraSurfaceClearance, eyeDepth * 0.5f);
+        if (eyeDepth <= 0f || depth >= clearance) return depth;
 
-        float distanceFraction = Mathf.Clamp01((maximumCameraY - eyePosition.y) / verticalSpan);
-        cameraTransform.position = Vector3.Lerp(eyePosition, cameraPosition, distanceFraction);
+        // Linear interpolation solves a flat surface in one step. Check the new
+        // point on steep waves, limiting the extra samples to the near-surface case.
+        for (int i = 0; i < 3; i++)
+        {
+            position = Vector3.Lerp(eye, position, (eyeDepth - clearance) / (eyeDepth - depth));
+            depth = SampleDepth(position, waterLevel, out volume);
+            if (depth >= clearance * 0.75f) break;
+        }
+        if (depth <= 0f)
+        {
+            position = eye;
+            depth = eyeDepth;
+            volume = eyeVolume;
+        }
+        cameraTransform.position = position;
         camera.nearClipPlane = Mathf.Min(camera.nearClipPlane, gameCamera.m_nearClipPlaneMin);
         GameAccess.WaterClipping(gameCamera) = true;
+        return depth;
     }
 
     private static PlayerDiveController? GetVisualDiver(
@@ -210,7 +202,7 @@ internal static class UnderwaterCameraPatches
             return null;
         }
 
-        if (diver == null
+        if (diver == null || diver.Player == null || diver.Player.IsDead()
             || !TryGetVisualWaterLevel(diver, out waterLevel))
         {
             return null;
@@ -223,7 +215,6 @@ internal static class UnderwaterCameraPatches
     [HarmonyPatch(typeof(GameCamera), "UpdateCamera")]
     private static void GameCameraUpdateCameraPrefix(GameCamera __instance)
     {
-        UnderwaterSurfaceRenderer.ResetStale();
         PlayerDiveController? diver = GameAccess.Camera(__instance) != null
             ? PlayerDiveUtils.EnsureLocalDiver()
             : null;
@@ -252,8 +243,9 @@ internal static class UnderwaterCameraPatches
             return;
         }
 
-        ClampSubmergedCameraBelowSurface(__instance, diver, waterLevel);
-        if (!IsCameraUnderwater(camera, waterLevel))
+        float depth = ClampSubmergedCameraBelowSurface(
+            __instance, camera, diver.Player, waterLevel, out WaterVolume? volume);
+        if (depth <= 0f)
         {
             UnderwaterVisualState.ResetFog();
             UnderwaterSurfaceRenderer.ResetAll();
@@ -261,33 +253,14 @@ internal static class UnderwaterCameraPatches
         }
 
         UnderwaterVisualState.ApplyCameraOverride(__instance);
-        UnderwaterVisualState.ApplyFogOverride(diver);
+        float brightness = UnderwaterVisualState.ApplyFogOverride(depth);
+        UnderwaterSurfaceRenderer.Apply(camera, volume, depth, brightness);
     }
 
     [HarmonyPrefix]
-    [HarmonyPatch(typeof(WaterVolume), nameof(WaterVolume.UpdateMaterials))]
-    private static void WaterVolumeUpdateMaterialsPrefix(WaterVolume __instance)
+    [HarmonyPatch(typeof(GameCamera), "OnDestroy")]
+    private static void GameCameraOnDestroyPrefix(GameCamera __instance)
     {
-        if (__instance.m_waterSurface == null)
-        {
-            UnderwaterSurfaceRenderer.Reset(__instance);
-            return;
-        }
-
-        GameCamera? gameCamera = GameCamera.instance;
-        Camera? camera = gameCamera != null ? GameAccess.Camera(gameCamera) : null;
-        PlayerDiveController? diver = camera != null
-            ? PlayerDiveUtils.EnsureLocalDiver()
-            : null;
-        diver = GetVisualDiver(gameCamera, diver, out float waterLevel);
-        if (camera == null
-            || diver == null
-            || !IsCameraUnderwater(camera, waterLevel))
-        {
-            UnderwaterSurfaceRenderer.Reset(__instance);
-            return;
-        }
-
-        UnderwaterSurfaceRenderer.Apply(__instance);
+        if (GameCamera.instance == __instance) UnderwaterVisualState.Release();
     }
 }

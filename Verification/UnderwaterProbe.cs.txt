@@ -1,0 +1,715 @@
+using System;
+using System.Collections;
+using System.IO;
+using System.Linq;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ValheimGameTest;
+
+// Opt-in extension of the project-local VTM host. Never compiled into DiveIn.
+[BepInPlugin("local.divein.underwater", "DiveIn underwater capture", "1.0.0")]
+[DefaultExecutionOrder(20000)]
+public class UnderwaterProbe : BaseUnityPlugin
+{
+    private static Action pending;
+    private static Exception failed;
+    private static Vector3 rawCamera;
+    private static bool swimForward;
+
+    private static void SwimInput(Player __instance, ref Vector3 __0)
+    {
+        if (swimForward && __instance == Player.m_localPlayer) __0 = Vector3.forward;
+    }
+
+    private static void BeforeClamp(GameCamera __instance) => rawCamera = __instance.transform.position;
+
+    // EnvMan updates weather in FixedUpdate. Render after GameCamera.LateUpdate
+    // reapplies the underwater view, not between those two updates.
+    private void LateUpdate()
+    {
+        var capture = pending;
+        pending = null;
+        try { capture?.Invoke(); }
+        catch (Exception ex) { failed = ex; }
+    }
+
+    private void Awake()
+    {
+        if (!Application.isBatchMode || !Environment.GetCommandLineArgs().Contains("-vtm")) return;
+        var harmony = new Harmony("local.divein.underwater");
+        harmony.Patch(AccessTools.Method(typeof(SmokeHost), "Run"),
+            postfix: new HarmonyMethod(typeof(UnderwaterProbe), nameof(AfterSmoke)));
+        harmony.Patch(AccessTools.Method(typeof(GameCamera), "UpdateCamera"),
+            postfix: new HarmonyMethod(typeof(UnderwaterProbe), nameof(BeforeClamp)) { before = new[] { "sighsorry.DiveIn" } });
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DiveInUnderwaterShelfEncoder")))
+            harmony.Patch(AccessTools.Method(typeof(Player), "SetControls"),
+                prefix: new HarmonyMethod(typeof(UnderwaterProbe), nameof(SwimInput)));
+    }
+
+    private static void AfterSmoke(ref IEnumerator __result) => __result = Check(__result);
+
+    private static Vector3 Ocean()
+    {
+        for (int radius = 320; radius < 4000; radius += 64)
+        for (int i = 0; i < 32; i++)
+        {
+            float a = Mathf.PI * 2 * i / 32;
+            var p = new Vector3(Mathf.Sin(a) * radius, 30, Mathf.Cos(a) * radius);
+            if (WorldGenerator.instance.GetHeight(p) < 5 &&
+                WorldGenerator.instance.GetHeight(p + Vector3.forward * 60) < 14 &&
+                WorldGenerator.instance.GetHeight(p + Vector3.right * 60) < 14) return p;
+        }
+        throw new Exception("No suitable ocean site");
+    }
+
+    private static string CaptureFolder => (string)AccessTools.Field(typeof(SmokeHost), "captures").GetValue(null);
+
+    private static Vector3 Shelf(Vector3 origin)
+    {
+        for (int radius = 24; radius <= 176; radius += 8)
+        for (int i = 0; i < 64; i++)
+        {
+            float a = i * Mathf.PI / 32;
+            Vector3 p = origin + new Vector3(Mathf.Sin(a), 0, Mathf.Cos(a)) * radius;
+            if (WorldGenerator.instance.GetHeight(p) is < 20f or > 22.5f) continue;
+            bool usable = true;
+            for (int j = 0; j < 8; j++)
+            {
+                float b = j * Mathf.PI / 4;
+                float h = WorldGenerator.instance.GetHeight(p + new Vector3(Mathf.Sin(b), 0, Mathf.Cos(b)) * 7);
+                if (h is < 17f or > 24f) usable = false;
+            }
+            if (usable) return p;
+        }
+        throw new Exception("No shelf for caustics test");
+    }
+
+    private static void CompareFx(Camera camera, Material surface, string shot)
+    {
+        var fx = surface.GetVector("_AmbientFx");
+        var bursts = surface.GetVectorArray("_Bubbles");
+        int active = bursts.Count(v => v.w > 0 && fx.y - v.w < 2.4f);
+        SmokeHost.Log($"FX {shot} params={fx:F4} sun={surface.GetVector("_Sun"):F3} bursts={active} camera={camera.transform.position:F3}");
+        if (shot != "down" && (fx.x <= 0 || active != (shot == "shelf" ? 1 : 0)))
+            throw new Exception("Wrong daylight or bubble state at " + shot);
+        // Use the real camera's depth and normals but draw the two passes
+        // on flat colors. Comparing two full renders includes temporal jitter.
+        const int w = 1720, h = 720;
+        var raw = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var dust = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var pixels = new Texture2D(w, h, TextureFormat.RGB24, false, true);
+        var draw = new CommandBuffer { name = "DiveIn test only: isolate light and particles" };
+        draw.SetRenderTarget(raw);
+        draw.ClearRenderTarget(false, true, Color.white);
+        draw.DrawProcedural(Matrix4x4.identity, surface, 1, MeshTopology.Triangles, 3);
+        draw.SetRenderTarget(dust);
+        draw.ClearRenderTarget(false, true, Color.black);
+        draw.DrawProcedural(Matrix4x4.identity, surface, 2, MeshTopology.Triangles, (384 + 3 * 7) * 6);
+        draw.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+        int Count(RenderTexture target, float threshold)
+        {
+            var previous = RenderTexture.active;
+            try
+            {
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, w, h), 0, 0, false);
+                return pixels.GetPixels32().Count(c => c.g > threshold);
+            }
+            finally { RenderTexture.active = previous; }
+        }
+        camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, draw);
+        try
+        {
+            Capture(camera, shot);
+            int lit = Count(raw, surface.GetVector("_Absorption").y * 255 + 5);
+            int specks = Count(dust, 5);
+            SmokeHost.Log($"PIXELS {shot} light={lit} particles={specks} total={w*h}");
+            // Allow small shallow receivers (e.g. the diver's shoulders) in
+            // the deep view. The shelf should light substantially more area.
+            if ((shot == "down" ? lit > w*h/30 : lit < w*h/50) || specks == 0)
+                throw new Exception("Unexpected light or particle coverage at " + shot);
+        }
+        finally
+        {
+            camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, draw);
+            draw.Release();
+            RenderTexture.ReleaseTemporary(raw);
+            RenderTexture.ReleaseTemporary(dust);
+            Destroy(pixels);
+        }
+        try
+        {
+            surface.SetVector("_AmbientFx", new Vector4(0, fx.y, 0, fx.w));
+            Capture(camera, shot + "_baseline");
+        }
+        finally { surface.SetVector("_AmbientFx", fx); }
+    }
+
+    private static void CheckBurstGate(Player player, Rigidbody body, Type renderer, Material surface)
+    {
+        Type controller = AccessTools.TypeByName("ServerSyncModTemplate.PlayerDiveController");
+        var diver = player.GetComponent(controller);
+        var fast = AccessTools.Field(controller, "_fastSwimEnabled");
+        var update = AccessTools.Method(renderer, "UpdateBubbles");
+        var velocity = body.linearVelocity;
+        var direction = player.GetMoveDir();
+        object original = fast.GetValue(diver);
+        float now = Time.time;
+        void Check(bool running, Vector3 move, float speed, float elapsed, int expected)
+        {
+            fast.SetValue(diver, running);
+            player.SetMoveDir(move);
+            body.linearVelocity = (move == Vector3.zero ? Vector3.down : move) * speed;
+            update.Invoke(null, new object[] { diver, now + elapsed });
+            int count = surface.GetVectorArray("_Bubbles").Count(b => b.w >= now);
+            if (count != expected)
+                throw new Exception($"Unexpected bubbles: fast={running} move={move} speed={speed} dt={elapsed} count={count}");
+        }
+        try
+        {
+            player.AddStamina(100f);
+            Check(false, Vector3.forward, 3, 0, 0);
+            Check(true, Vector3.zero, 3, 0, 0);
+            Check(true, Vector3.forward, 0, 0, 0);
+            Check(true, Vector3.forward, 3, 0, 1);
+            Check(true, Vector3.forward, 3, 0.6f, 1);
+            Check(true, Vector3.forward, 3, 0.81f, 2);
+            AccessTools.Method(controller, "Dive").Invoke(diver, new object[] { 0f, false });
+            Check(true, Vector3.zero, 3, 1.62f, 3);
+            SmokeHost.Log("BUBBLE PASS: normal, no input, stationary, fast, cooldown, second burst, vertical");
+        }
+        finally
+        {
+            fast.SetValue(diver, original);
+            player.SetMoveDir(direction);
+            body.linearVelocity = velocity;
+        }
+    }
+
+    private static void Capture(Camera camera, string name, Stream movie = null)
+    {
+        int scale = name is "level" or "up" ? 2 : 1;
+        int width = 1720 * scale, height = 720 * scale;
+        var rt = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
+        var previous = RenderTexture.active;
+        var target = camera.targetTexture;
+        var sky = GameCamera.instance.m_skyCamera;
+        var skyTarget = sky.targetTexture;
+        var pixels = new Texture2D(width, height, TextureFormat.RGB24, false);
+        try
+        {
+            sky.targetTexture = camera.targetTexture = rt;
+            sky.aspect = camera.aspect = width / (float)height;
+            sky.Render();
+            camera.Render();
+            RenderTexture.active = rt;
+            pixels.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+            if (movie == null)
+                File.WriteAllBytes(Path.Combine(CaptureFolder, name + ".png"), pixels.EncodeToPNG());
+            else
+            {
+                var frame = pixels.EncodeToJPG(94);
+                movie.Write(frame, 0, frame.Length);
+            }
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+            sky.targetTexture = skyTarget;
+            camera.targetTexture = target;
+            sky.ResetAspect();
+            camera.ResetAspect();
+            RenderTexture.ReleaseTemporary(rt);
+            Destroy(pixels);
+        }
+    }
+
+    // Bracket the actual GPU vertex heights with the far plane of an upward
+    // orthographic view. Only draw the shipped surface, with no scene or tint.
+    private static void CheckGeometry(Camera camera, Type renderer, Material surface, string name)
+    {
+        const int size = 257, pixelsPerMeter = 16;
+        const float tolerance = 0.05f;
+        Vector3 eye = camera.transform.position;
+        WaterVolume water = null;
+        float depth = Floating.GetWaterLevel(eye, ref water) - eye.y;
+        Vector4 wave = surface.GetVector("_Waves");
+        if (!water || wave.z <= 0 || wave.x != water.m_waterSurface.sharedMaterial.GetFloat("_WaterTime"))
+            throw new Exception("Missing active wave or wrong display time at " + name);
+        float alpha = Shader.GetGlobalFloat("_GlobalWindAlpha");
+        if (name == "turn" && (alpha <= 0 || alpha >= 1))
+            throw new Exception("No wind transition during the turn check");
+        if (name == "storm_up" && EnvMan.instance.GetWindIntensity() < 0.99f)
+            throw new Exception("Maximum storm wind not reached");
+        float center = water.CalcWave(eye, water.Depth(eye), wave.x, 1, wave.w);
+        var probe = new GameObject("DiveIn test only").AddComponent<Camera>();
+        probe.enabled = false;
+        probe.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(Vector3.up, Vector3.forward));
+        probe.orthographic = true;
+        probe.orthographicSize = size / (2f * pixelsPerMeter);
+        probe.aspect = 1;
+        probe.nearClipPlane = 0.05f;
+        probe.cullingMask = 0;
+        probe.clearFlags = CameraClearFlags.SolidColor;
+        probe.backgroundColor = Color.magenta;
+        probe.allowHDR = false;
+        var target = RenderTexture.GetTemporary(size, size, 24, RenderTextureFormat.ARGB32);
+        var previous = RenderTexture.active;
+        var pixel = new Texture2D(1, 1, TextureFormat.RGB24, false);
+        var draw = new CommandBuffer();
+        try
+        {
+            var mesh = (Mesh)AccessTools.Field(renderer, "_mesh").GetValue(null);
+            draw.DrawMesh(mesh, Matrix4x4.identity, surface, 0, 0);
+            probe.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, draw);
+            probe.targetTexture = target;
+            float min = depth, max = depth;
+            // Cardinal vertices on three full-detail mesh rings.
+            foreach (int d in new[] { -8, -5, -2, 2, 5, 8 })
+            foreach (var offset in new[] { Vector3.right * d, Vector3.forward * d })
+            {
+                float expected = depth + water.CalcWave(eye + offset, water.Depth(eye), wave.x, 1, wave.w) - center;
+                Vector3 point = probe.WorldToScreenPoint(eye + offset + Vector3.up * expected);
+                min = Mathf.Min(min, expected);
+                max = Mathf.Max(max, expected);
+                foreach (float delta in new[] { -tolerance, tolerance })
+                {
+                    probe.farClipPlane = expected + delta;
+                    probe.Render();
+                    RenderTexture.active = target;
+                    pixel.ReadPixels(new Rect(Mathf.Floor(point.x), Mathf.Floor(point.y), 1, 1), 0, 0, false);
+                    Color c = pixel.GetPixel(0, 0);
+                    bool clipped = c.r > 0.9f && c.g < 0.1f && c.b > 0.9f;
+                    if (clipped != (delta < 0))
+                        throw new Exception($"GPU wave mismatch: {name} at {offset}, expected {expected:F3}, cutoff {probe.farClipPlane:F3}, pixel {point} {c}, surface={surface.GetVector("_Surface"):F4}");
+                }
+            }
+            SmokeHost.Log($"GPU WAVE PASS {name}: 12 vertices within {tolerance:F2}m of CalcWave, span={max-min:F3}m alpha={alpha:F3}");
+            if (name == "up")
+            {
+                var update = AccessTools.Method(renderer, "UpdateLighting");
+                var fx = surface.GetVector("_AmbientFx");
+                probe.renderingPath = RenderingPath.Forward;
+                try
+                {
+                    update.Invoke(null, new object[] { probe, water, depth, fx.z });
+                    if (probe.actualRenderingPath != RenderingPath.Forward || surface.GetVector("_AmbientFx").x != 0)
+                        throw new Exception("No forward caustic fallback");
+                    update.Invoke(null, new object[] { camera, null, depth, fx.z });
+                    if (surface.GetVector("_AmbientFx").x != 0)
+                        throw new Exception("Caustics active without a volume");
+                }
+                finally { update.Invoke(null, new object[] { camera, water, depth, fx.z }); }
+                if (fx.x <= 0 || surface.GetVector("_AmbientFx").x != fx.x)
+                    throw new Exception("Failed to restore deferred caustics");
+                SmokeHost.Log("LIGHT PASS: forward, missing volume, deferred recovery");
+            }
+        }
+        finally
+        {
+            RenderTexture.active = previous;
+            probe.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, draw);
+            probe.targetTexture = null;
+            draw.Release();
+            RenderTexture.ReleaseTemporary(target);
+            Destroy(pixel);
+            Destroy(probe.gameObject);
+        }
+    }
+
+    // Capability check only; do not request an extra depth pass from the game.
+    private static void CheckDepthInput(Camera camera, string settings)
+    {
+        string mode = $"{camera.actualRenderingPath} / {camera.depthTextureMode}";
+        if (camera.actualRenderingPath != RenderingPath.DeferredShading)
+        {
+            SmokeHost.Log($"INPUT {settings}: {mode} (not deferred)");
+            return;
+        }
+        var previous = RenderTexture.active;
+        var rt = RenderTexture.GetTemporary(32, 18, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+        var normals = RenderTexture.GetTemporary(32, 18, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+        var pixels = new Texture2D(rt.width, rt.height, TextureFormat.RGBAFloat, false, true);
+        var copy = new CommandBuffer { name = "DiveIn test depth readback" };
+        try
+        {
+            copy.Blit(BuiltinRenderTextureType.ResolvedDepth, rt);
+            copy.Blit(BuiltinRenderTextureType.GBuffer2, normals);
+            copy.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, copy);
+            camera.Render();
+            RenderTexture.active = rt;
+            pixels.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false);
+            float n = camera.nearClipPlane, f = camera.farClipPlane;
+            var depths = pixels.GetPixels().Select(c => SystemInfo.usesReversedZBuffer ? c.r : 1 - c.r)
+                .Select(z => n * f / (n + z * (f - n)))
+                .Where(d => d > camera.nearClipPlane && d < 100f).ToArray();
+            RenderTexture.active = normals;
+            pixels.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false);
+            int up = pixels.GetPixels().Count(c => c.g > 0.85f && c.r > 0.15f && c.r < 0.85f);
+            SmokeHost.Log($"INPUT {settings}: {mode} depth within 100m={depths.Length}/576 distinct={depths.Distinct().Count()} up normals={up}/576");
+        }
+        finally
+        {
+            camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, copy);
+            copy.Release();
+            RenderTexture.active = previous;
+            RenderTexture.ReleaseTemporary(rt);
+            RenderTexture.ReleaseTemporary(normals);
+            Destroy(pixels);
+        }
+    }
+
+    private static void MeasureUpdates(Camera camera, Type renderer)
+    {
+        var counter = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
+        if (counter == null) return;
+        var bytes = (Func<long>)counter.CreateDelegate(typeof(Func<long>));
+        var fog = AccessTools.Method(AccessTools.TypeByName("ServerSyncModTemplate.UnderwaterVisualState"), "ApplyFogOverride");
+        var updateFog = (Func<float, float>)fog.CreateDelegate(typeof(Func<float, float>));
+        var draw = (Action<Camera, WaterVolume, float, float>)AccessTools.Method(renderer, "Apply")
+            .CreateDelegate(typeof(Action<Camera, WaterVolume, float, float>));
+        var position = camera.transform.position;
+        WaterVolume water = null;
+        float depth = Floating.GetWaterLevel(position, ref water) - position.y;
+        draw(camera, water, depth, updateFog(depth));
+        var watch = new System.Diagnostics.Stopwatch();
+        long start = bytes();
+        watch.Start();
+        for (int i = 0; i < 1000; i++)
+        {
+            water = null;
+            depth = Floating.GetWaterLevel(position, ref water) - position.y;
+            draw(camera, water, depth, updateFog(depth));
+        }
+        watch.Stop();
+        long allocated = bytes() - start;
+        SmokeHost.Log($"CPU ONLY water level + fog + renderer: 1000 updates, {allocated} B, {watch.Elapsed.TotalMilliseconds:F3} ms");
+    }
+
+    // Opt-in shelf clip. Pipe JPEGs directly to the local test manager's
+    // encoder, so recording never leaves a directory of intermediate frames.
+    private static IEnumerator RecordShelf(string encoder, Camera camera, Player player, Rigidbody body,
+        Vector3 shelf, Material surface)
+    {
+        var controller = AccessTools.TypeByName("ServerSyncModTemplate.PlayerDiveController");
+        var diver = player.GetComponent(controller);
+        var fast = AccessTools.Field(controller, "_fastSwimEnabled");
+        var output = Path.Combine(CaptureFolder, "shelf.mp4");
+        var start = new System.Diagnostics.ProcessStartInfo {
+            FileName = encoder, UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
+            WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+            Arguments = "-hide_banner -nostdin -loglevel error -n -f mjpeg -framerate 24 -i pipe:0 " +
+                "-vf scale=in_range=full:out_range=tv:out_color_matrix=bt709 -an -c:v libx264 -crf 16 " +
+                "-preset veryfast -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 " +
+                "-movflags +faststart \"" + output + "\""
+        };
+        using var process = System.Diagnostics.Process.Start(start);
+        float previous = Time.captureDeltaTime;
+        object oldFast = fast.GetValue(diver);
+        try
+        {
+            Time.captureFramerate = 24;
+            player.m_swimDepth = 5.3f;
+            player.transform.position = body.position = shelf - Vector3.up * 5.3f;
+            body.linearVelocity = Vector3.zero;
+            // Follow the ledge in the fixed test world, not straight into its wall.
+            Quaternion facing = Quaternion.Euler(0, 75, 0);
+            Vector3 heading = facing * Vector3.forward;
+            player.transform.rotation = body.rotation = facing;
+            player.SetMouseLookForward();
+            player.SetLookDir(heading);
+            player.SetMouseLook(new Vector2(0, -26f));
+            yield return new WaitForSeconds(0.2f);
+            float startTime = Time.time;
+            int groups = 0;
+            var stream = process.StandardInput.BaseStream;
+            Action record = () => Capture(camera, "shelf", stream);
+            for (int frame = 0; frame < 192; frame++)
+            {
+                swimForward = frame >= 56 && frame < 98;
+                fast.SetValue(diver, swimForward);
+                if (frame >= 110 && frame < 182)
+                    player.SetMouseLook(new Vector2(0, 0.80f * Mathf.Sin((frame - 110) * Mathf.PI / 72f)));
+                pending = record;
+                yield return null;
+                if (failed != null) throw failed;
+                if (pending != null) throw new Exception("Skipped shelf movie frame");
+                groups = Math.Max(groups, surface.GetVectorArray("_Bubbles").Count(b => b.w >= startTime));
+            }
+            float forward = Vector3.Dot(body.position - shelf, heading);
+            SmokeHost.Log($"MOVIE shelf: 192 frames at 24 fps, forward={forward:F2}m fast bursts={groups}");
+            if (groups < 2 || forward < 1f)
+                throw new Exception("Fast swimming was not captured");
+        }
+        finally
+        {
+            swimForward = false;
+            fast.SetValue(diver, oldFast);
+            Time.captureDeltaTime = previous;
+            process.StandardInput.Close();
+            if (!process.WaitForExit(15000) || process.ExitCode != 0) throw new Exception("Shelf encoder failed");
+        }
+    }
+
+    private static IEnumerator Check(IEnumerator original)
+    {
+        while (original.MoveNext()) yield return original.Current;
+        if (SmokeHost.Server || SmokeHost.Pair != null) yield break;
+        var player = Player.m_localPlayer;
+        var env = EnvMan.instance;
+        player.SetGodMode(true);
+        player.SetGhostMode(true);
+        env.m_debugTimeOfDay = true;
+        env.m_debugTime = 0.44f;
+        env.SetForceEnvironment("Clear");
+        Vector3 sea = Ocean();
+        SmokeHost.Log($"OCEAN {sea} ground={WorldGenerator.instance.GetHeight(sea)} api={SystemInfo.graphicsDeviceType}");
+        if (!player.TeleportTo(sea + Vector3.up, Quaternion.identity, true)) throw new Exception("Teleport failed");
+        while (player.IsTeleporting()) yield return null;
+        yield return new WaitForSeconds(2);
+        var camera = GameCamera.instance.GetComponent<Camera>();
+        // A second render in the same frame has no valid motion vectors.
+        AccessTools.Method(typeof(CameraEffects), "SetMotionBlur").Invoke(CameraEffects.instance, new object[] { false });
+        var body = player.GetComponent<Rigidbody>();
+        var water = WaterVolume.Instances.Where(v => v && v.m_waterSurface && v.m_waterSurface.enabled)
+            .OrderBy(v => (v.transform.position - sea).sqrMagnitude).First();
+        var waterLayer = water.m_waterSurface.gameObject.layer;
+        int waterMask = 1 << waterLayer;
+        int initialWaterMask = camera.cullingMask & waterMask;
+        var initialZone = ZoneSystem.GetZone(sea);
+        var renderer = AccessTools.TypeByName("ServerSyncModTemplate.UnderwaterSurfaceRenderer");
+        var draw = AccessTools.Field(renderer, "_draw");
+        object originalBuffer = null;
+        SmokeHost.Log($"VANILLA layer={LayerMask.LayerToName(waterLayer)} shader={water.m_waterSurface.sharedMaterial.shader.name}");
+        var originalRotation = water.m_waterSurface.transform.rotation;
+        foreach (var shot in new[] {
+            ("level", 12f, 0f), ("up", 12f, 0.9f), ("zenith", 12f, 1.5f),
+            ("shallow", 4f, 0.1f), ("deep", 19f, 0f), ("night", 10f, 0.55f),
+            ("air", 1f, 0f), ("down", 16f, -0.65f), ("storm", 6f, 0.05f),
+            ("storm_up", 8f, 0.86f), ("storm_zenith", 8f, 1.5f), ("storm_shallow", 4f, 0f),
+            ("turn", 10f, 0.86f), ("return", 9f, 0.3f), ("crossing", 12f, 0f) })
+        {
+            env.m_debugTime = shot.Item1 == "night" ? 0.02f : 0.44f;
+            if (shot.Item1 == "storm")
+            {
+                env.SetForceEnvironment("ThunderStorm");
+                env.SetDebugWind(-148f, 1f);
+                yield return new WaitForSeconds(env.m_windTransitionDuration * 2 + 0.3f);
+            }
+            if (shot.Item1 == "turn")
+            {
+                env.SetDebugWind(32f, 0.45f);
+                yield return new WaitForSeconds(env.m_windTransitionDuration * 0.35f);
+            }
+            if (shot.Item1 == "return")
+            {
+                env.ResetDebugWind();
+                env.SetForceEnvironment("Clear");
+            }
+            var look = new Vector3(0.53f, Mathf.Tan(shot.Item3), 0.85f).normalized;
+            player.SetMouseLookForward();
+            player.SetLookDir(look);
+            player.SetMouseLook(new Vector2(0, shot.Item3 * Mathf.Rad2Deg));
+            float depth = shot.Item2;
+            if (depth > 2f) player.m_swimDepth = depth;
+            else player.m_swimDepth = 1.6f;
+            player.transform.position = body.position = sea - Vector3.up * depth;
+            body.linearVelocity = Vector3.zero;
+            yield return new WaitForSeconds(1.25f);
+            if (shot.Item1 == "crossing")
+            {
+                // Move through the trigger overlap instead of teleporting past both trigger edges.
+                var step = new WaitForFixedUpdate();
+                for (int i = 0; i < 100 && body.position.z < sea.z + 12; i++)
+                {
+                    player.transform.position = body.position = body.position + Vector3.forward * 0.15f;
+                    yield return step;
+                    if ((camera.cullingMask & waterMask) != 0 || player.m_swimDepth < 2)
+                        throw new Exception("Lost the underwater view during a zone crossing at " + body.position);
+                }
+                body.linearVelocity = Vector3.zero;
+                yield return new WaitForSeconds(0.4f);
+            }
+            if (Vector3.Dot(look, camera.transform.forward) < 0.98f) throw new Exception("Camera did not settle: " + shot.Item1);
+            int buffers = camera.GetCommandBuffers(CameraEvent.BeforeForwardAlpha)
+                .Count(x => x.name == "DiveIn underwater surface");
+            pending = () =>
+            {
+                if (depth > 2)
+                {
+                    var surface = (Material)AccessTools.Field(renderer, "_material").GetValue(null);
+                    var wave = surface.GetVector("_Waves");
+                    if (shot.Item1 is "night" or "storm" && surface.GetVector("_AmbientFx").x != 0)
+                        throw new Exception("Sun caustics active in " + shot.Item1);
+                    SmokeHost.Log($"WAVES {wave:F5} wind={env.GetWindIntensity():F3} dir={env.GetWindDir():F3} t={ZNet.instance.GetWrappedDayTimeSeconds():F3}");
+                    if (shot.Item1 is "up" or "storm_up" or "turn")
+                        CheckGeometry(camera, renderer, surface, shot.Item1);
+                }
+                SmokeHost.Log($"SHOT {shot.Item1} player={player.transform.position:F2} depth={player.m_swimDepth:F2} " +
+                    $"camera={camera.transform.position:F2} forward={camera.transform.forward:F2} buffers={buffers} " +
+                    $"fog={RenderSettings.fogColor} density={RenderSettings.fogDensity:F4}");
+                if (shot.Item1 == "down")
+                    CompareFx(camera, (Material)AccessTools.Field(renderer, "_material").GetValue(null), shot.Item1);
+                else Capture(camera, shot.Item1);
+                if (shot.Item1 == "down" && Environment.GetEnvironmentVariable("DiveInUnderwaterInputs") == "1")
+                {
+                    CheckDepthInput(camera, "normal");
+                    var effects = CameraEffects.instance;
+                    try
+                    {
+                        effects.SetSunShafts(false);
+                        AccessTools.Method(typeof(CameraEffects), "SetSSAO").Invoke(effects, new object[] { 0 });
+                        AccessTools.Method(typeof(CameraEffects), "SetDof").Invoke(effects, new object[] { false });
+                        CheckDepthInput(camera, "no SSAO/DOF/shafts");
+                    }
+                    finally
+                    {
+                        AccessTools.Method(typeof(CameraEffects), "ApplySettings").Invoke(effects, null);
+                        AccessTools.Method(typeof(CameraEffects), "SetMotionBlur").Invoke(effects, new object[] { false });
+                    }
+                }
+            };
+            yield return null;
+            if (failed != null) throw failed;
+            if (pending != null) throw new Exception("Camera capture did not run");
+            if (shot.Item1 == "crossing" && ZoneSystem.GetZone(camera.transform.position).Equals(initialZone))
+                throw new Exception("Camera did not cross a zone boundary");
+            if ((camera.cullingMask & waterMask) != (depth > 2 ? 0 : initialWaterMask))
+                throw new Exception("Wrong vanilla water visibility at " + shot.Item1);
+            if (buffers != (depth > 2 ? 1 : 0)) throw new Exception("Wrong surface count at " + shot.Item1);
+            originalBuffer ??= draw.GetValue(null);
+            if (!ReferenceEquals(originalBuffer, draw.GetValue(null))) throw new Exception("Draw buffer recreated");
+            if (water && water.m_waterSurface.transform.rotation != originalRotation)
+                throw new Exception("The shader path rotated a vanilla surface");
+            if (shot.Item1 == "storm_shallow")
+            {
+                int submerged = 0, exposed = 0;
+                float worst = 0;
+                Action checkTrough = () =>
+                {
+                    Vector3 eye = player.m_eye.position;
+                    Vector3 end = camera.transform.position;
+                    WaterVolume volume = null;
+                    if (Floating.GetWaterLevel(eye, ref volume) - eye.y <= 0.1f || !player.InWater() || player.m_swimDepth < 2f)
+                        return;
+                    submerged++;
+                    volume = null;
+                    float before = Floating.GetWaterLevel(rawCamera, ref volume) - rawCamera.y;
+                    if (before <= 0 && volume != null && rawCamera.y < player.GetLiquidLevel())
+                    {
+                        exposed++;
+                        worst = Mathf.Min(before, worst);
+                    }
+                    volume = null;
+                    float after = Floating.GetWaterLevel(end, ref volume) - end.y;
+                    if (after <= 0 || (camera.cullingMask & waterMask) != 0)
+                        throw new Exception($"Camera exposed in trough: before={before:F3} after={after:F3} raw={rawCamera} corrected={end}");
+                };
+                float previousStep = Time.captureDeltaTime;
+                try
+                {
+                    player.m_swimDepth = 2.9f;
+                    Time.captureFramerate = 24;
+                    for (int frame = 0; frame < 480; frame++)
+                    {
+                        // Sweep the camera gently across the waterline in the
+                        // second half so coverage does not depend on wave phase.
+                        if (frame >= 240)
+                            player.SetMouseLook(new Vector2(0, -8f * Mathf.Sin((frame - 240) * (Mathf.PI / 240))));
+                        pending = checkTrough;
+                        yield return null;
+                        if (failed != null) throw failed;
+                        if (pending != null) throw new Exception("Missed storm probe");
+                    }
+                }
+                finally { Time.captureDeltaTime = previousStep; }
+                SmokeHost.Log($"TROUGH submerged={submerged} raw exposures below swimmer waterline={exposed} worst={worst:F3}m");
+                if (submerged < 120 || exposed == 0) throw new Exception("Storm did not exercise the local camera waterline");
+            }
+            if (shot.Item1 == "storm_up" && Environment.GetEnvironmentVariable("DiveInUnderwaterMovie") == "1")
+            {
+                using var movie = new FileStream(Path.Combine(CaptureFolder, "storm.mjpeg"), FileMode.CreateNew, FileAccess.Write);
+                float previousStep = Time.captureDeltaTime;
+                try
+                {
+                    Time.captureFramerate = 24;
+                    var surface = (Material)AccessTools.Field(renderer, "_material").GetValue(null);
+                    float start = surface.GetVector("_Waves").x;
+                    float low = float.MaxValue, high = float.MinValue;
+                    Action record = () => Capture(camera, "storm_up", movie);
+                    for (int frame = 0; frame < 288; frame++)
+                    {
+                        pending = record;
+                        yield return null;
+                        if (failed != null) throw failed;
+                        if (pending != null || (camera.cullingMask & waterMask) != 0)
+                            throw new Exception("Missing underwater movie frame " + frame);
+                        float offset = surface.GetVector("_Waves").y;
+                        low = Mathf.Min(low, offset);
+                        high = Mathf.Max(high, offset);
+                    }
+                    SmokeHost.Log($"MOVIE storm: 288 frames at 24 fps, water time={surface.GetVector("_Waves").x-start:F3}s, eye XZ wave range={low:F3}..{high:F3}m");
+                }
+                finally { Time.captureDeltaTime = previousStep; }
+            }
+        }
+        MeasureUpdates(camera, renderer);
+        var release = AccessTools.Method(renderer, "Release");
+        var unavailable = AccessTools.Field(renderer, "_unavailable");
+        release.Invoke(null, null);
+        if ((camera.cullingMask & waterMask) != initialWaterMask)
+            throw new Exception("Vanilla water mask not restored on release");
+        unavailable.SetValue(null, true);
+        yield return new WaitForSeconds(0.3f);
+        if (!water || water.m_waterSurface.transform.rotation == originalRotation)
+            throw new Exception("Legacy path was not activated");
+        release.Invoke(null, null);
+        if (water.m_waterSurface.transform.rotation != originalRotation)
+            throw new Exception("Legacy surface was not restored");
+        unavailable.SetValue(null, false);
+        yield return new WaitForSeconds(0.5f);
+        if (camera.GetCommandBuffers(CameraEvent.BeforeForwardAlpha).Count(c => c.name == "DiveIn underwater surface") != 1)
+            throw new Exception("Underwater resources did not reload");
+        var shelf = Shelf(sea);
+        SmokeHost.Log($"SHELF {shelf} ground={WorldGenerator.instance.GetHeight(shelf)}");
+        if (!player.TeleportTo(shelf + Vector3.up, Quaternion.identity, true)) throw new Exception("Shelf teleport failed");
+        while (player.IsTeleporting()) yield return null;
+        player.m_swimDepth = 1.6f;
+        yield return new WaitForSeconds(1.25f);
+        player.SetLookDir(Vector3.forward);
+        player.SetMouseLook(new Vector2(0, -33f));
+        player.m_swimDepth = 5.3f;
+        player.transform.position = body.position = shelf - Vector3.up * 5.3f;
+        body.linearVelocity = Vector3.zero;
+        yield return new WaitForSeconds(0.75f);
+        var material = (Material)AccessTools.Field(renderer, "_material").GetValue(null);
+        pending = () => CompareFx(camera, material, "shelf");
+        yield return null;
+        if (failed != null) throw failed;
+        yield return new WaitForSeconds(2f);
+        pending = () =>
+        {
+            CompareFx(camera, material, "settled");
+            CheckBurstGate(player, body, renderer, material);
+        };
+        yield return null;
+        if (failed != null) throw failed;
+        player.m_swimDepth = 1.6f;
+        player.transform.position = body.position = shelf - Vector3.up;
+        body.linearVelocity = Vector3.zero;
+        yield return new WaitForSeconds(1f);
+        if (material.GetVectorArray("_Bubbles").Any(b => b != Vector4.zero))
+            throw new Exception("Bubbles survived surfacing");
+        string encoder = Environment.GetEnvironmentVariable("DiveInUnderwaterShelfEncoder");
+        if (!string.IsNullOrEmpty(encoder))
+        {
+            var movie = RecordShelf(encoder, camera, player, body, shelf, material);
+            while (movie.MoveNext()) yield return movie.Current;
+        }
+        SmokeHost.Log("DIVEIN SURFACE PASS");
+    }
+}

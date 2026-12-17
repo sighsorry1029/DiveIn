@@ -141,11 +141,15 @@
         <Compile Include="Properties\AssemblyInfo.cs"/>
         <Compile Include="UnderwaterVisuals.cs"/>
         <Compile Include="UnderwaterSurfaceRenderer.cs"/>
+        <Compile Include="LegacyWaterSurface.cs"/>
         <Compile Include="UnderwaterProjectilePatches.cs"/>
         <Compile Include="UnderwaterCombatPatches.cs"/>
         <Compile Include="WaterEquipmentPatches.cs"/>
     </ItemGroup>
     <ItemGroup>
+        <EmbeddedResource Include="UnitySource\divein_underwater">
+            <LogicalName>DiveIn.Underwater</LogicalName>
+        </EmbeddedResource>
         <Content Include=".gitignore"/>
         <Content Include="environment.props"/>
         <Content Include="ILRepack.targets"/>

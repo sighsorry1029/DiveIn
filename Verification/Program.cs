@@ -144,20 +144,39 @@ static void CheckWaterSurfaceScope(ModuleDefinition module)
     if (instructions.Any(i => i.OpCode.Code == Code.Ldstr && Equals(i.Operand, "_MainTex_ST")))
         throw new Exception("DiveIn still references the retired water UV uniform.");
 
-    var renderer = module.GetType("ServerSyncModTemplate.UnderwaterSurfaceRenderer")
-                   ?? throw new Exception("Missing separate underwater surface renderer.");
-    var visuals = module.GetType("ServerSyncModTemplate.UnderwaterCameraPatches")
-                  ?? throw new Exception("Missing underwater camera/material patches.");
-    var visualCalls = visuals.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
-        .Where(i => i.OpCode.Code is Code.Call or Code.Callvirt).Select(i => (MethodReference)i.Operand).ToArray();
-    foreach (string name in new[] { "Apply", "Reset", "ResetAll", "ResetStale" })
+    var bundle = module.Resources.OfType<EmbeddedResource>().Single(r => r.Name == "DiveIn.Underwater").GetResourceData();
+    if (!bundle.AsSpan().StartsWith("UnityFS"u8) ||
+        !bundle.SequenceEqual(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "divein_underwater"))))
+        throw new Exception("Embedded underwater bundle missing or different from the built asset.");
+
+    void RequireCalls(string type, string method, params string[] expected)
     {
-        var entry = renderer.Methods.SingleOrDefault(m => m.Name == name && m.IsStatic && m.HasBody)
-                    ?? throw new Exception("Missing underwater surface entry point: " + name);
-        if (!visualCalls.Any(call => call.FullName == entry.FullName))
-            throw new Exception("Underwater visual lifecycle no longer calls: " + name);
+        var entry = module.GetType("ServerSyncModTemplate." + type).Methods.Single(m => m.Name == method);
+        var calls = entry.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
+            .Select(c => c.DeclaringType.Name + "." + c.Name).ToArray();
+        foreach (string call in expected)
+            if (!calls.Contains(call)) throw new Exception($"{type}.{method} no longer calls {call}");
     }
-    Console.WriteLine("PASS: retired water seam patch/uniform absent; separate underwater surface apply/reset entry points remain wired. Rendering still requires in-game checks.");
+    RequireCalls("UnderwaterCameraPatches", "GameCameraUpdateCameraPostfix",
+        "UnderwaterCameraPatches.ClampSubmergedCameraBelowSurface", "UnderwaterVisualState.ApplyFogOverride", "UnderwaterSurfaceRenderer.Apply");
+    RequireCalls("UnderwaterCameraPatches", "ClampSubmergedCameraBelowSurface", "UnderwaterCameraPatches.SampleDepth");
+    RequireCalls("UnderwaterCameraPatches", "SampleDepth", "Floating.GetWaterLevel");
+    RequireCalls("UnderwaterCameraPatches", "GameCameraOnDestroyPrefix", "UnderwaterVisualState.Release");
+    RequireCalls("UnderwaterSurfaceRenderer", "Apply", "Camera.AddCommandBuffer", "LegacyWaterSurface.Apply");
+    RequireCalls("UnderwaterSurfaceRenderer", "UpdateLighting",
+        "WaterVolume.Depth", "WaterVolume.CalcWave", "WorldGenerator.DeepNorthWaveFade",
+        "Renderer.get_sharedMaterial", "Material.GetFloat", "EnvMan.GetWindDir", "EnvMan.IsDaylight",
+        "Camera.get_actualRenderingPath", "UnderwaterSurfaceRenderer.UpdateBubbles");
+    RequireCalls("UnderwaterSurfaceRenderer", "UpdateBubbles", "PlayerDiveController.IsHeadUnderwater",
+        "PlayerDiveController.HasSwimInput", "PlayerDiveController.IsFastSwimEnabled",
+        "Character.GetHeadPoint", "Material.SetVectorArray");
+    RequireCalls("UnderwaterSurfaceRenderer", "Load",
+        "AssetBundle.LoadFromMemory", "CommandBuffer.DrawProcedural", "CommandBuffer.DrawMesh");
+    RequireCalls("UnderwaterSurfaceRenderer", "Detach", "Camera.RemoveCommandBuffer");
+    RequireCalls("UnderwaterSurfaceRenderer", "ResetAll", "UnderwaterSurfaceRenderer.Detach",
+        "UnderwaterSurfaceRenderer.ClearBubbles", "LegacyWaterSurface.ResetAll");
+    RequireCalls("UnderwaterSurfaceRenderer", "Release", "CommandBuffer.Release", "AssetBundle.Unload");
+    Console.WriteLine($"PASS: embedded underwater bundle ({bundle.Length} bytes), camera, caustics, bubbles, fallback and cleanup calls.");
 }
 
 // Exercise the production row policy and config migration without constructing Unity objects.

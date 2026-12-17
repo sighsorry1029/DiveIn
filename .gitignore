@@ -12,3 +12,6 @@ Thunderstore/*.zip
 Thunderstore/README.md
 _tmp_*/
 _tmp_*.cs
+/UnitySource/Project/
+# VTM installs its own hash-checked test host and local runtimes here.
+/GameTest/
