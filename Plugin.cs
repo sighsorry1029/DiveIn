@@ -18,7 +18,7 @@ namespace ServerSyncModTemplate;
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.3.1";
+    internal const string ModVersion = "1.3.2";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 

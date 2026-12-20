@@ -137,6 +137,13 @@ Console.WriteLine("Compatibility checks passed. Gameplay, Unity callbacks, rende
 
 static void CheckUnderwaterOptics(Assembly mod)
 {
+    var camera = mod.GetType("ServerSyncModTemplate.UnderwaterCameraPatches", true);
+    var submerged = AccessTools.Method(camera, "ShouldRenderUnderwater").CreateDelegate<Func<float, bool, bool, bool>>();
+    if (submerged(0, true, true) || submerged(-0.01f, false, true) ||
+        submerged(0.03f, false, false) || !submerged(0.03f, false, true) ||
+        !submerged(0.01f, true, false) || !submerged(0.06f, false, false))
+        throw new Exception("Unexpected waterline entry, retention or exit");
+    Console.WriteLine("PASS: waterline entry band only with dry eyes; immediate underwater coverage and exit.");
     var state = mod.GetType("ServerSyncModTemplate.UnderwaterVisualState", true);
     var optics = AccessTools.Method(state, "EvaluateOptics")
         .CreateDelegate<Func<float, float, float, (float Brightness, float Density)>>();
@@ -205,14 +212,29 @@ static void CheckWaterSurfaceScope(ModuleDefinition module)
             if (!calls.Contains(call)) throw new Exception($"{type}.{method} no longer calls {call}");
     }
     RequireCalls("UnderwaterCameraPatches", "GameCameraUpdateCameraPostfix",
+        "UnderwaterCameraPatches.GuardSurfaceCamera", "UnderwaterCameraPatches.ShouldRenderUnderwater",
         "UnderwaterCameraPatches.ClampSubmergedCameraBelowSurface", "UnderwaterVisualState.ApplyFogOverride", "UnderwaterSurfaceRenderer.Apply");
+    RequireCalls("UnderwaterCameraPatches", "GuardSurfaceCamera",
+        "UnderwaterSurfaceRenderer.TryGetDisplayWave", "UnderwaterCameraPatches.MinimumClearance",
+        "Physics.CheckSphere", "Physics.SphereCast");
+    RequireCalls("UnderwaterCameraPatches", "MinimumClearance", "Camera.ViewportToWorldPoint",
+        "WaterVolume.CalcWave", "UnderwaterCameraPatches.GridWave");
+    RequireCalls("UnderwaterCameraPatches", "GridWave", "WaterVolume.CalcWave");
+    RequireCalls("UnderwaterVisualState", "SetSurfaceZone", "Renderer.set_localBounds", "Renderer.ResetLocalBounds",
+        "UnderwaterVisualState.TryAlignGrid", "MeshFilter.set_sharedMesh");
+    RequireCalls("UnderwaterVisualState", "TryAlignGrid", "Object.Instantiate", "Mesh.set_vertices");
+    if (module.GetType("ServerSyncModTemplate.UnderwaterVisualState").Methods.Where(m => m.HasBody)
+        .SelectMany(m => m.Body.Instructions).Any(i => i.Operand is MethodReference { Name: "set_localScale" }))
+        throw new Exception("Changing the water tile scale also changes its colliders");
     RequireCalls("UnderwaterCameraPatches", "ClampSubmergedCameraBelowSurface", "UnderwaterCameraPatches.SampleDepth");
     RequireCalls("UnderwaterCameraPatches", "SampleDepth", "Floating.GetWaterLevel");
     RequireCalls("UnderwaterCameraPatches", "GameCameraOnDestroyPrefix", "UnderwaterVisualState.Release");
     RequireCalls("UnderwaterSurfaceRenderer", "Apply", "Camera.AddCommandBuffer", "LegacyWaterSurface.Apply");
-    RequireCalls("UnderwaterSurfaceRenderer", "UpdateLighting",
+    RequireCalls("UnderwaterSurfaceRenderer", "TryGetDisplayWave",
         "WaterVolume.Depth", "WaterVolume.CalcWave", "WorldGenerator.DeepNorthWaveFade",
-        "Renderer.get_sharedMaterial", "Material.GetFloat", "EnvMan.GetWindDir", "EnvMan.IsDaylight",
+        "Renderer.get_sharedMaterial", "Material.GetFloat");
+    RequireCalls("UnderwaterSurfaceRenderer", "UpdateLighting",
+        "UnderwaterSurfaceRenderer.TryGetDisplayWave", "EnvMan.GetWindDir", "EnvMan.IsDaylight",
         "Camera.get_actualRenderingPath", "UnderwaterSurfaceRenderer.UpdateParticles",
         "UnderwaterVisualState.DirectionalLight", "UnderwaterSurfaceRenderer.UpdateAeration");
     RequireCalls("UnderwaterSurfaceRenderer", "UpdateAeration", "WaterVolume.CalcWave", "Material.SetVectorArray");

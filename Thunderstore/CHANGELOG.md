@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.2
+
+- Fixed the seabed showing through gaps in the water when swimming at the surface, especially when zoomed in during storms.
+- Fixed thin seams between water tiles when tessellation is turned off.
+- Reduced flicker between the above-water and underwater views as you start a dive.
+
+Update the server and all clients together. No configuration changes are needed.
+
 ## 1.3.1
 
 - Distant objects now fade into the water even in the shallows. Daylight fades more gradually on deep dives, and looking up toward the surface is brighter than looking down into the depths.

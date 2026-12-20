@@ -18,6 +18,7 @@ public class UnderwaterProbe : BaseUnityPlugin
     private static Action pending;
     private static Exception failed;
     private static Vector3 rawCamera;
+    private static float rawNear;
     private static bool swimForward;
 
     private static void SwimInput(Player __instance, ref Vector3 __0)
@@ -25,7 +26,11 @@ public class UnderwaterProbe : BaseUnityPlugin
         if (swimForward && __instance == Player.m_localPlayer) __0 = Vector3.forward;
     }
 
-    private static void BeforeClamp(GameCamera __instance) => rawCamera = __instance.transform.position;
+    private static void BeforeClamp(GameCamera __instance, Camera ___m_camera)
+    {
+        rawCamera = __instance.transform.position;
+        rawNear = ___m_camera.nearClipPlane;
+    }
 
     // A clean offline profile has neither a language nor a Steam locale at
     // plugin Awake. Supply the preference in this test process only.
@@ -860,6 +865,271 @@ public class UnderwaterProbe : BaseUnityPlugin
         return entry;
     }
 
+    private static void CheckWaterlineLift(GameCamera game, Camera camera)
+    {
+        var counter = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
+        if (counter == null) return;
+        var bytes = (Func<long>)counter.CreateDelegate(typeof(Func<long>));
+        var patch = AccessTools.TypeByName("ServerSyncModTemplate.UnderwaterCameraPatches");
+        var guard = (Action<GameCamera, Camera, WaterVolume>)AccessTools.Method(patch, "GuardSurfaceCamera")
+            .CreateDelegate(typeof(Action<GameCamera, Camera, WaterVolume>));
+        Vector3 pos = camera.transform.position;
+        float near = camera.nearClipPlane;
+        void Sample()
+        {
+            camera.transform.position = rawCamera;
+            camera.nearClipPlane = rawNear;
+            WaterVolume volume = null;
+            Floating.GetWaterLevel(rawCamera, ref volume);
+            guard(game, camera, volume);
+        }
+        try
+        {
+            Sample();
+            var watch = new System.Diagnostics.Stopwatch();
+            long start = bytes();
+            watch.Start();
+            for (int i = 0; i < 1000; i++) Sample();
+            watch.Stop();
+            long allocated = bytes() - start;
+            SmokeHost.Log($"CPU ONLY waterline: 1000 repeated lifts, {allocated} B, {watch.Elapsed.TotalMilliseconds:F3} ms");
+
+            // Give the same camera only half the clearance it needs, then
+            // move the blocker into the starting sphere. No frame passes.
+            var roof = new GameObject("Test camera blocker").AddComponent<BoxCollider>();
+            try
+            {
+                roof.gameObject.layer = Enumerable.Range(0, 32).First(i => (game.m_blockCameraMask.value & (1 << i)) != 0);
+                roof.size = new Vector3(2, 0.1f, 2);
+                float allowed = (pos.y - rawCamera.y) * 0.5f;
+                roof.transform.position = rawCamera + Vector3.up * (game.m_raycastWidth + allowed + 0.05f);
+                Physics.SyncTransforms();
+                Sample();
+                float actual = camera.transform.position.y - rawCamera.y;
+                if (Mathf.Abs(actual - allowed) > 0.02f) throw new Exception($"Wrong lift under blocker {actual} vs {allowed}");
+                roof.transform.position -= Vector3.up * (allowed + 0.02f);
+                Physics.SyncTransforms();
+                Sample();
+                if (camera.transform.position != rawCamera) throw new Exception("Lift through touching camera blocker");
+                SmokeHost.Log($"CAMERA BLOCKER PASS: limited lift {actual:F3}m, no lift from overlap");
+            }
+            finally
+            {
+                roof.enabled = false;
+                Destroy(roof.gameObject);
+            }
+        }
+        finally
+        {
+            camera.transform.position = pos;
+            camera.nearClipPlane = near;
+        }
+    }
+
+
+    // Render only vanilla water over magenta. No lantern, storm lighting or fog
+    // intensity can turn a missing triangle into a passing sample.
+    private static IEnumerator CheckWaterline(Player player, Camera camera, int fps)
+    {
+        var game = GameCamera.instance;
+        var zoom = AccessTools.Field(typeof(GameCamera), "m_distance");
+        float previousZoom = (float)zoom.GetValue(game);
+        int mask = LayerMask.GetMask("Water");
+        var probe = new GameObject("Water coverage test").AddComponent<Camera>();
+        probe.enabled = false;
+        probe.clearFlags = CameraClearFlags.SolidColor;
+        probe.backgroundColor = Color.magenta;
+        probe.cullingMask = mask;
+        probe.allowHDR = false;
+        const int width = 168, height = 72, rows = 12;
+        var target = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
+        var pixels = new Texture2D(width, rows, TextureFormat.RGBA32, false);
+        probe.targetTexture = target;
+        int MissingPixels(Vector3 position, float near)
+        {
+            probe.transform.SetPositionAndRotation(position, camera.transform.rotation);
+            probe.nearClipPlane = near;
+            probe.farClipPlane = camera.farClipPlane;
+            probe.fieldOfView = camera.fieldOfView;
+            probe.aspect = camera.aspect;
+            var previous = RenderTexture.active;
+            try
+            {
+                probe.Render();
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, width, rows), 0, 0, false);
+                return pixels.GetPixels32().Count(c => c.r > 249 && c.b > 249 && c.g < 6);
+            }
+            finally { RenderTexture.active = previous; }
+        }
+
+
+        float previousStep = Time.captureDeltaTime;
+        var env = EnvMan.instance;
+        var settings = GraphicsSettingsManager.Instance;
+        GraphicsSettingsState previousGraphics = settings.ActiveSettings;
+        var applyTessellation = AccessTools.Method(typeof(GraphicsSettingsManager), "ApplyTesselation");
+        bool coarse = Environment.GetEnvironmentVariable("DiveInCoarseWater") == "1";
+        try
+        {
+            // Apply in memory only; do not write the player's graphics preferences.
+            if (coarse)
+            {
+                var graphics = previousGraphics;
+                graphics.m_tesselation = false;
+                applyTessellation.Invoke(settings, new object[] { graphics });
+            }
+            env.SetForceEnvironment("ThunderStorm");
+            env.SetDebugWind(-148f, 1f);
+            player.m_swimDepth = 1.5f;
+            yield return new WaitForSeconds(env.m_windTransitionDuration * 2 + 0.5f);
+            Time.captureFramerate = fps;
+            var state = AccessTools.TypeByName("ServerSyncModTemplate.UnderwaterVisualState");
+            var bounds = (System.Collections.Generic.List<(MeshRenderer Surface, Bounds Applied, MeshFilter Aligned)>)
+                AccessTools.Field(state, "WaveBounds").GetValue(null);
+            var originalScale = new Vector3(32.1f, 1f, 32.1f);
+            var stock = AccessTools.Field(state, "_originalGrid");
+            var copy = AccessTools.Field(state, "_alignedGrid");
+            int original = 0, exposed = 0, total = 0, raised = 0, shortened = 0;
+            int culled = 0, acrossSeam = 0;
+            var playerZone = ZoneSystem.GetZone(player.transform.position);
+            float maxLift = 0, sumLift = 0;
+            bool pairSaved = false;
+            bool liftChecked = false;
+            foreach (float aspect in new[] { 21f / 9, 16f / 9 })
+            foreach (float distance in new[] { 1f, 1.5f, 2f, 4f, 8f })
+            {
+                zoom.SetValue(game, distance);
+                int misses = 0, uncorrected = 0, worst = 0;
+                for (int frame = 0; frame < 90; frame++)
+                {
+                    camera.aspect = aspect;
+                    player.SetMouseLookForward();
+                    // Look straight ahead for the ultrawide reproduction, then
+                    // orbit across the nearby zone seam in the 16:9 pass.
+                    float yaw = aspect > 2f ? 0f : frame * 4f;
+                    player.SetMouseLook(new Vector2(yaw, -22f + 20f * Mathf.Cos(frame * Mathf.PI / 45)));
+                    pending = () =>
+                    {
+                        Vector3 pos = camera.transform.position;
+                        if (!ZoneSystem.GetZone(pos).Equals(playerZone)) acrossSeam++;
+                        WaterVolume volume = null;
+                        float gap = rawCamera.y - Floating.GetWaterLevel(rawCamera, ref volume);
+                        if (!volume || camera.transform.forward.y > 0.01f) throw new Exception("Invalid waterline view " + pos);
+                        if (total == 0)
+                            SmokeHost.Log($"WATERLINE fps={fps} tessellation={Shader.IsKeywordEnabled("TESSELATION_ON")} lod={volume.m_waterSurface.sharedMaterial.shader.maximumLOD}");
+                        if ((camera.cullingMask & mask) == 0) throw new Exception("Underwater view while surface swimming");
+                        float near = camera.nearClipPlane;
+                        float lift = pos.y - rawCamera.y;
+                        if (lift < 0 || pos.x != rawCamera.x || pos.z != rawCamera.z || near > rawNear)
+                            throw new Exception("Unexpected waterline adjustment");
+                        if (lift > 0) raised++;
+                        if (!liftChecked && lift > 0.1f)
+                        {
+                            CheckWaterlineLift(game, camera);
+                            liftChecked = true;
+                        }
+                        if (near < rawNear) shortened++;
+                        maxLift = Mathf.Max(maxLift, lift);
+                        sumLift += lift;
+                        int count = MissingPixels(pos, near);
+                        bool capture = false;
+                        // Restore vanilla tile geometry for the control.
+                        // Compare the exact same waves, vanilla camera pose and clip.
+                        foreach (var (surface, _, aligned) in bounds)
+                        {
+                            if (aligned)
+                            {
+                                if (!surface.transform.localScale.Equals(originalScale) ||
+                                    Mathf.Abs(surface.bounds.size.x - 64f) > 0.002f ||
+                                    Mathf.Abs(aligned.sharedMesh.bounds.size.x * originalScale.x - 64f) > 0.002f)
+                                    throw new Exception($"Unexpected tile dimensions: {surface.bounds} mesh={aligned.sharedMesh.bounds} scale={surface.transform.localScale:F5}");
+                            }
+                            surface.ResetLocalBounds();
+                            if (aligned) aligned.sharedMesh = (Mesh)stock.GetValue(null);
+                        }
+                        try
+                        {
+                            int before = MissingPixels(rawCamera, rawNear);
+                            if (before != 0) uncorrected++;
+                            if (before != 0 && lift == 0 && near == rawNear && count == 0) culled++;
+                            if (!pairSaved && distance <= 2 && before > 300 && before < width * rows && count == 0)
+                            {
+                                camera.transform.position = rawCamera;
+                                camera.nearClipPlane = rawNear;
+                                Capture(camera, "waterline_before");
+                                capture = true;
+                            }
+                        }
+                        finally
+                        {
+                            foreach (var (surface, applied, aligned) in bounds)
+                            {
+                                if (aligned) aligned.sharedMesh = (Mesh)copy.GetValue(null);
+                                surface.localBounds = applied;
+                            }
+                            camera.transform.position = pos;
+                            camera.nearClipPlane = near;
+                        }
+                        if (capture)
+                        {
+                            pairSaved = true;
+                            Capture(camera, "waterline_after");
+                        }
+                        total++;
+                        if (count > 0) misses++;
+                        if (count > worst)
+                        {
+                            float time = volume.m_waterSurface.sharedMaterial.GetFloat("_WaterTime");
+                            float visual = pos.y - volume.transform.position.y - volume.CalcWave(pos, volume.Depth(pos), time, 1, 1);
+                            SmokeHost.Log($"EDGE frame={frame} holes={count} near={near:F3} cam={pos:F3} raw={rawCamera:F3} above={gap:F3} display={visual:F3} bounds={volume.m_waterSurface.bounds}");
+                            Capture(camera, $"edge_{aspect:F2}_{distance}_gap");
+                            worst = count;
+                        }
+                    };
+                    yield return null;
+                    if (failed != null) throw failed;
+                    if (pending != null) throw new Exception("Missed waterline check");
+                }
+                SmokeHost.Log($"WATERLINE aspect={aspect:F3} zoom={distance} original={uncorrected} misses={misses} worst={worst}/{width * rows}");
+                original += uncorrected;
+                exposed += misses;
+            }
+            int tileCount = bounds.Count(entry => entry.Aligned);
+            SmokeHost.Log($"WATERLINE original={original} gaps={exposed}/{total} tilesOnly={culled} raised={raised} shortened={shortened} aligned={tileCount} acrossSeam={acrossSeam} meanLift={sumLift/total:F3} maxLift={maxLift:F3}");
+            if (coarse && tileCount == 0) throw new Exception("Coarse water grid not exercised");
+            if (original == 0 || exposed != 0 || raised == 0 || shortened == 0 || bounds.Count == 0)
+                throw new Exception("Waterline coverage failed or sweep did not exercise both adjustments");
+
+            var watched = bounds.ToArray();
+            var body = player.GetComponent<Rigidbody>();
+            player.SetMouseLookForward();
+            player.m_swimDepth = 8;
+            var submerged = player.transform.position;
+            submerged.y = 22;
+            player.transform.position = body.position = submerged;
+            body.linearVelocity = Vector3.zero;
+            yield return new WaitForSeconds(1);
+            if ((camera.cullingMask & mask) != 0 || bounds.Count != 0 || watched.Any(entry =>
+                entry.Surface && (!entry.Surface.localBounds.Equals(entry.Surface.GetComponent<MeshFilter>().sharedMesh.bounds)
+                    || entry.Aligned && entry.Aligned.sharedMesh != (Mesh)stock.GetValue(null))))
+                throw new Exception("Water tile bounds or mesh not restored on dive");
+            SmokeHost.Log($"WATERLINE RESTORE PASS: {watched.Length} water tiles restored and vanilla water hidden on dive");
+        }
+        finally
+        {
+            if (coarse) applyTessellation.Invoke(settings, new object[] { previousGraphics });
+            zoom.SetValue(game, previousZoom);
+            Time.captureDeltaTime = previousStep;
+            camera.ResetAspect();
+            env.ResetDebugWind();
+            probe.targetTexture = null;
+            RenderTexture.ReleaseTemporary(target);
+            Destroy(pixels);
+            Destroy(probe.gameObject);
+        }
+    }
+
     private static IEnumerator Check(IEnumerator original)
     {
         if (SmokeHost.Pair != null)
@@ -915,6 +1185,12 @@ public class UnderwaterProbe : BaseUnityPlugin
         yield return new WaitForSeconds(2);
         var camera = GameCamera.instance.GetComponent<Camera>();
         var body = player.GetComponent<Rigidbody>();
+        if (int.TryParse(Environment.GetEnvironmentVariable("DiveInWaterline"), out int fps) && fps > 0)
+        {
+            var sweep = CheckWaterline(player, camera, fps);
+            while (sweep.MoveNext()) yield return sweep.Current;
+            yield break;
+        }
         var water = WaterVolume.Instances.Where(v => v && v.m_waterSurface && v.m_waterSurface.enabled)
             .OrderBy(v => (v.transform.position - sea).sqrMagnitude).First();
         var waterLayer = water.m_waterSurface.gameObject.layer;

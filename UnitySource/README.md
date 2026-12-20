@@ -112,6 +112,32 @@ If a trough exposes the camera while the swimmer's eyes are submerged,
 the camera moves back toward the eyes along the original view segment.
 Only the near-surface case needs extra water-level checks for camera clearance.
 
+### Waterline
+
+While surface swimming, keep vanilla's camera height limit. Use the water
+material's display time to check the camera, the four near-plane corners
+and the middle of the lower edge. Without tessellation, interpolate the
+three displaced vertices of the local triangle on the vanilla 32×32 grid.
+If the view would cut into a wave, first reduce the clip distance to the
+game's near minimum, then lift the camera only by the remaining shortfall.
+Existing contact or an overhead obstruction limits this motion.
+
+In a trough the vanilla renderer can cull an entire tile based on its
+undisplaced mesh. Allow 5 m of downward displacement in the local renderer
+bounds of the camera's tile and neighbours. Without tessellation, align
+the stock visual tiles to the 64 m zone edges: the 64.2 m overlap samples
+different heights on either side and can leave a thin slit. A single
+private grid is reused across those tiles. The original mesh, transform,
+colliders and buoyancy are unchanged. Skip custom renderer bounds. Restore
+the bounds and mesh references on zone changes or when leaving the surface
+view unless another writer replaced them. No extra draw pass is added.
+
+During a dive, if the eyes are still above water the camera has to descend
+6 cm to enter the underwater view. Stay in it until the camera resurfaces.
+Submerged eyes bypass this entry band.
+
+### Underwater visibility
+
 `Underwater Darkness` and `Underwater Murkiness` are independent server-synced
 sliders in Player Diving (0–1, default 0.5). Zero disables depth dimming or
 added water fog respectively; weather fog and the base underwater tint remain.
@@ -141,7 +167,21 @@ $env:DiveInUnderwaterProbe = '1'
 .\GameTest\Run.ps1 -Mode Client -Dll (Resolve-Path .\bin\Debug\DiveIn.dll).Path
 ```
 
-The opt-in probe is compiled into the offline test host only. Inspect
+The opt-in probe is compiled into the offline test host only. For a separate
+waterline test, also set `$env:DiveInWaterline = '30'` before running the
+client (the value sets the simulated frame rate). To repeat without
+tessellation also set `$env:DiveInCoarseWater = '1'`. Neither setting is
+saved. Unset both for the full underwater test.
+
+The waterline sweep renders just the Water layer over
+magenta at five zoom distances and two aspect ratios during ThunderStorm.
+It checks the bottom 12 rows against the uncorrected pose, clip and tile
+bounds in the same frame. The 16:9 pass also rotates the camera through
+a full turn. Look for `gaps=0/900`, a nonzero `original` count and
+`WATERLINE RESTORE PASS` on diving. The first lift above 10 cm also tests
+a low obstacle and an already overlapping camera (`CAMERA BLOCKER PASS`).
+
+For the full underwater test, inspect
 `GameTest/captures/<run id>` for horizon seams, clear/storm/night lighting,
 shallow and deep dives and return to the surface. Check the matching
 `logs/<run id>/Client/world.log` for three `GPU WAVE PASS` lines (clear,

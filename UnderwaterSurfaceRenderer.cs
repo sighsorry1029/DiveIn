@@ -111,6 +111,22 @@ internal static class UnderwaterSurfaceRenderer
         _draw.DrawProcedural(Matrix4x4.identity, _material, 2, MeshTopology.Triangles, ParticleCount * 6);
     }
 
+    // The top mesh uses the smoothed material clock, not the physics clock
+    // used for buoyancy. Read the same wave on either side of the waterline.
+    internal static bool TryGetDisplayWave(WaterVolume? volume, Vector3 point, out Vector4 waves)
+    {
+        waves = Vector4.zero;
+        if (volume == null || !volume.m_useGlobalWind || volume.m_waterSurface == null) return false;
+        Material top = volume.m_waterSurface.sharedMaterial;
+        if (top == null) return false;
+
+        float time = top.GetFloat(WaterTimeId);
+        float strength = Mathf.Clamp01(volume.Depth(point));
+        float large = 1f - (float)WorldGenerator.DeepNorthWaveFade(point.x, point.z);
+        waves = new Vector4(time, volume.CalcWave(point, strength, time, 1f, large), strength, large);
+        return true;
+    }
+
     private static void UpdateLighting(Camera camera, WaterVolume? volume, float depth, float brightness)
     {
         EnvMan env = EnvMan.instance;
@@ -122,25 +138,15 @@ internal static class UnderwaterSurfaceRenderer
         Vector4 waves = Vector4.zero;
         float wind = 0f;
         Vector3 windDir = Vector3.zero;
-        if (volume != null && volume.m_useGlobalWind && volume.m_waterSurface != null && env != null)
+        if (env != null && TryGetDisplayWave(volume, eye, out waves))
         {
-            // WaterVolume writes the smoothed display clock to the top material. Do not
-            // instantiate a material, or add a second crest to the physical eye depth.
-            Material top = volume.m_waterSurface.sharedMaterial;
-            if (top != null)
+            wind = Mathf.Clamp01(env.GetWindIntensity()) * waves.z;
+            windDir = env.GetWindDir();
+            if (_lastDriftFrame != Time.frameCount)
             {
-                float time = top.GetFloat(WaterTimeId);
-                float strength = Mathf.Clamp01(volume.Depth(eye));
-                float large = 1f - (float)WorldGenerator.DeepNorthWaveFade(eye.x, eye.z);
-                waves = new Vector4(time, volume.CalcWave(eye, strength, time, 1f, large), strength, large);
-                wind = Mathf.Clamp01(env.GetWindIntensity()) * strength;
-                windDir = env.GetWindDir();
-                if (_lastDriftFrame != Time.frameCount)
-                {
-                    // Integrate drift, not time * changing wind, so a turn cannot jump the texture.
-                    _drift += new Vector2(windDir.x, windDir.z) * (wind * Time.deltaTime);
-                    _lastDriftFrame = Time.frameCount;
-                }
+                // Integrate drift, not time * changing wind, so a turn cannot jump the texture.
+                _drift += new Vector2(windDir.x, windDir.z) * (wind * Time.deltaTime);
+                _lastDriftFrame = Time.frameCount;
             }
         }
         Color haze = RenderSettings.fogColor;
