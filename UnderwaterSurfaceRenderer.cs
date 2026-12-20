@@ -19,13 +19,32 @@ internal static class UnderwaterSurfaceRenderer
     private static readonly int LightId = Shader.PropertyToID("_Light");
     private static readonly int AbsorptionId = Shader.PropertyToID("_Absorption");
     private static readonly int AmbientFxId = Shader.PropertyToID("_AmbientFx");
+    private static readonly int ColumnId = Shader.PropertyToID("_WaterColumn");
+    private static readonly int AerationId = Shader.PropertyToID("_Aeration");
     private static readonly int BubblesId = Shader.PropertyToID("_Bubbles");
-    // Each entry stores a world-space origin and emission time. Three short
-    // bursts can overlap; older ones have already faded when their slot is reused.
-    private static readonly Vector4[] Bubbles = new Vector4[3];
-    private static int _nextBurst;
-    private static float _nextBubbleTime;
-    private static bool _submerged;
+    private static readonly int BubbleCountsId = Shader.PropertyToID("_BubbleCounts");
+    private static readonly int WakeId = Shader.PropertyToID("_Wake");
+    private static readonly int WakeFlowId = Shader.PropertyToID("_WakeFlow");
+    private static readonly int SiltId = Shader.PropertyToID("_Silt");
+    private static readonly int SiltFlowId = Shader.PropertyToID("_SiltFlow");
+    private static readonly int SwimmerId = Shader.PropertyToID("_Swimmer");
+    private static readonly int BottomMask = LayerMask.GetMask("terrain", "Default", "Default_small", "static_solid", "piece");
+    // Match the fixed ranges in vertParticle. Only player emissions need
+    // histories; the final light ribbons have no per-instance CPU state.
+    private const int Breaths = 3, Strokes = 8, Clouds = 6;
+    private const int FoamPatches = 10;
+    private const int ShaftCount = 20;
+    private const int ParticleCount = 384 + Breaths * 7 + Strokes * 8 + Clouds * 5 + FoamPatches * 8 + ShaftCount;
+    private static readonly Vector4[] Aeration = new Vector4[FoamPatches];
+    private static readonly Vector4[] Bubbles = new Vector4[Breaths];
+    private static readonly Vector4[] Wake = new Vector4[Strokes], WakeFlow = new Vector4[Strokes];
+    private static readonly Vector4[] Silt = new Vector4[Clouds], SiltFlow = new Vector4[Clouds];
+    private static readonly System.Random BubbleRandom = new();
+    private static Player? _swimmer;
+    private static Vector4 _bubbleCounts;
+    private static int _nextBurst, _nextStroke, _nextCloud;
+    private static float _nextBubbleTime, _nextBottomCheck, _lastUpdate, _disturbance;
+    private static Vector3 _lastPosition;
     private static AssetBundle? _bundle;
     private static Material? _material;
     private static Mesh? _mesh;
@@ -89,8 +108,7 @@ internal static class UnderwaterSurfaceRenderer
         _draw = new CommandBuffer { name = "DiveIn underwater surface" };
         _draw.DrawProcedural(Matrix4x4.identity, _material, 1, MeshTopology.Triangles, 3);
         _draw.DrawMesh(_mesh, Matrix4x4.identity, _material, 0, 0);
-        // 384 drifting motes and three groups of 7 bubbles in a single billboard draw.
-        _draw.DrawProcedural(Matrix4x4.identity, _material, 2, MeshTopology.Triangles, (384 + Bubbles.Length * 7) * 6);
+        _draw.DrawProcedural(Matrix4x4.identity, _material, 2, MeshTopology.Triangles, ParticleCount * 6);
     }
 
     private static void UpdateLighting(Camera camera, WaterVolume? volume, float depth, float brightness)
@@ -103,6 +121,7 @@ internal static class UnderwaterSurfaceRenderer
         Vector3 eye = camera.transform.position;
         Vector4 waves = Vector4.zero;
         float wind = 0f;
+        Vector3 windDir = Vector3.zero;
         if (volume != null && volume.m_useGlobalWind && volume.m_waterSurface != null && env != null)
         {
             // WaterVolume writes the smoothed display clock to the top material. Do not
@@ -115,22 +134,27 @@ internal static class UnderwaterSurfaceRenderer
                 float large = 1f - (float)WorldGenerator.DeepNorthWaveFade(eye.x, eye.z);
                 waves = new Vector4(time, volume.CalcWave(eye, strength, time, 1f, large), strength, large);
                 wind = Mathf.Clamp01(env.GetWindIntensity()) * strength;
+                windDir = env.GetWindDir();
                 if (_lastDriftFrame != Time.frameCount)
                 {
                     // Integrate drift, not time * changing wind, so a turn cannot jump the texture.
-                    Vector3 dir = env.GetWindDir();
-                    _drift += new Vector2(dir.x, dir.z) * (wind * Time.deltaTime);
+                    _drift += new Vector2(windDir.x, windDir.z) * (wind * Time.deltaTime);
                     _lastDriftFrame = Time.frameCount;
                 }
             }
         }
         Color haze = RenderSettings.fogColor;
-        Color sunHaze = env != null ? env.GetSunFogColor() : haze;
+        Color sunHaze = UnderwaterVisualState.SunFog;
         Color illumination = RenderSettings.ambientLight * 0.7f;
         if (lit) illumination += sun!.color * (0.36f * sunPower);
-        illumination *= new Color(0.69f, 0.95f, 1f) * brightness;
-        float path = 1f - Mathf.Exp(-depth * 0.095f);
-        Color absorption = Color.Lerp(new Color(0.59f, 0.82f, 0.92f), new Color(0.35f, 0.62f, 0.74f), path);
+        illumination *= new Color(0.69f, 0.95f, 1f);
+        // Red fades first. Use the same light curve for the colour shift so
+        // Darkness = 0 keeps the shallow tint, even when the fog is also off.
+        // Preserve local lights instead of multiplying the whole scene by daylight.
+        Color absorption = new Color(
+            0.24f + 0.35f * brightness * brightness * brightness,
+            0.48f + 0.34f * brightness,
+            0.70f + 0.22f * Mathf.Sqrt(brightness));
         if (QualitySettings.activeColorSpace == ColorSpace.Linear)
         {
             haze = haze.linear;
@@ -138,6 +162,7 @@ internal static class UnderwaterSurfaceRenderer
             illumination = illumination.linear;
             absorption = absorption.linear;
         }
+        illumination *= brightness;
 
         // The opaque scene is already fogged. Attenuate only the underside, not the scene again.
         float extinction = 0.01f + 0.55f * RenderSettings.fogDensity;
@@ -149,54 +174,175 @@ internal static class UnderwaterSurfaceRenderer
         _material.SetVector(AbsorptionId, absorption);
         _material.SetVector(HazeId, haze * absorption);
         _material.SetVector(SunHazeId, sunHaze * absorption);
-        _material.SetVector(LightId, illumination);
         _material.SetVector(SunId, new Vector4(towardSun.x, towardSun.y, towardSun.z, sunPower));
 
         PlayerDiveController? diver = PlayerDiveController.LocalInstance;
         if (diver != null && (diver.Player == null || diver.Player.IsTeleporting())) diver = null;
         // Reuse the deferred camera's existing textures. Never request a depth
         // prepass or light the bottom with the directional light used for the moon.
+        bool deferred = camera.actualRenderingPath == RenderingPath.DeferredShading;
         float focus = 0f;
         if (diver != null && volume != null && env != null && sunPower > 0f &&
             EnvMan.IsDaylight() && !EnvMan.IsWet() && !diver.Player.InShelter() &&
-            !Character.InInterior(eye) && camera.actualRenderingPath == RenderingPath.DeferredShading)
+            !Character.InInterior(eye) && deferred)
         {
             focus = brightness * sunPower * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.45f, 0.95f, wind)));
         }
         float now = Time.time;
-        _material.SetVector(AmbientFxId, new Vector4(focus, now, brightness, depth - waves.y));
-        UpdateBubbles(diver, now);
+        float meanDepth = depth - waves.y;
+        _material.SetVector(AmbientFxId, new Vector4(focus, now, brightness, meanDepth));
+        // The moon also drives m_dirLight. Fade through dawn/dusk rather
+        // than treating a high moon as daylight.
+        float day = env == null ? 0f : Mathf.SmoothStep(0f, 1f,
+            Mathf.InverseLerp(0.31f, 0.19f, Mathf.Abs(env.GetDayFraction() - 0.5f)));
+        float murkiness = ServerSyncModTemplatePlugin._underwaterMurkiness.Value;
+        var (up, down) = UnderwaterVisualState.DirectionalLight(brightness, murkiness, day);
+        // Alpha is unused by the surface. Share the caustic light gate, then
+        // fade the suspended light near the waterline, in rough seas and at depth.
+        illumination.a = focus * day * Mathf.Clamp01(2f * murkiness)
+            * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.5f, 3f, meanDepth))
+            * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(28f, 13f, meanDepth))
+            * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.6f, 0.32f, wind));
+        _material.SetVector(LightId, illumination);
+        float storm = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.6f, 0.95f, wind))
+            * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(9f, 16f, meanDepth)));
+        _material.SetVector(ColumnId, new Vector4(up, down, deferred ? 1f : 0f, storm));
+        if (storm > 0f && volume != null)
+            UpdateAeration(volume, eye, meanDepth, waves, windDir);
+        UpdateParticles(diver, now);
     }
 
-    private static void UpdateBubbles(PlayerDiveController? diver, float now)
+    // Ten wind-advected groups in world space. Sample the same wave clock,
+    // depth factor and northern fade as the surface, not the player's Y.
+    private static void UpdateAeration(WaterVolume volume, Vector3 eye, float meanDepth, Vector4 waves, Vector3 windDir)
+    {
+        for (int i = 0; i < FoamPatches; i++)
+        {
+            // Two incommensurate steps distribute the patches without rows.
+            float x = Mathf.Repeat(i * 12.078f + _drift.x * 0.7f - eye.x, 16f) - 8f;
+            float z = Mathf.Repeat(i * 9.117f + _drift.y * 0.7f - eye.z, 16f) - 8f;
+            float r2 = x * x + z * z;
+            if (r2 >= 64f)
+            {
+                Aeration[i] = Vector4.zero;
+                continue;
+            }
+
+            Vector3 p = eye + new Vector3(x, 0f, z);
+            float crest = volume.CalcWave(p, waves.z, waves.x, 1f, waves.w);
+            float ahead = volume.CalcWave(p + windDir, waves.z, waves.x, 1f, waves.w);
+            float breaking = Mathf.Clamp01(0.45f + 0.13f * crest + 0.52f * Mathf.Abs(crest - ahead));
+            float fade = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(36f, 64f, r2));
+            Aeration[i] = new Vector4(x, meanDepth + crest, z, breaking * fade);
+        }
+        _material!.SetVectorArray(AerationId, Aeration);
+    }
+
+    private static void UpdateParticles(PlayerDiveController? diver, float now)
     {
         if (diver == null || !diver.IsHeadUnderwater())
         {
-            ClearBubbles();
+            ClearParticles();
             return;
         }
 
         Player player = diver.Player;
-        if (_submerged && (now < _nextBubbleTime || !diver.HasSwimInput() ||
-            !diver.IsFastSwimEnabled() || !player.HaveStamina() ||
-            player.GetVelocity().sqrMagnitude < 1f || diver.IsMovementSuppressedForCombat()))
-            return;
+        Vector3 feet = player.transform.position;
+        if (!ReferenceEquals(_swimmer, player) || now < _lastUpdate || (feet - _lastPosition).sqrMagnitude > 36f)
+            ClearParticles();
+        bool entry = ReferenceEquals(_swimmer, null);
+        if (!entry && now == _lastUpdate) return;
+        float dt = entry ? 0f : now - _lastUpdate;
+        _swimmer = player;
+        _lastPosition = feet;
+        _lastUpdate = now;
 
-        Vector3 origin = player.GetHeadPoint() + player.transform.forward * 0.13f;
-        Bubbles[_nextBurst] = new Vector4(origin.x, origin.y, origin.z, now);
-        _material!.SetVectorArray(BubblesId, Bubbles);
-        _nextBurst = (_nextBurst + 1) % Bubbles.Length;
-        _nextBubbleTime = now + 0.8f;
-        _submerged = true;
+        Vector3 velocity = player.GetVelocity();
+        float speed = velocity.magnitude;
+        bool swimming = speed >= 0.45f && diver.HasSwimInput() && !diver.IsMovementSuppressedForCombat();
+        Vector3 head = player.GetHeadPoint();
+        Vector3 center = Vector3.Lerp(feet, head, 0.63f);
+        _disturbance = Mathf.MoveTowards(_disturbance, swimming ? Mathf.Clamp01(speed / 4f) : 0f, dt * 3f);
+        _material!.SetVector(SwimmerId, new Vector4(center.x, center.y, center.z, _disturbance));
+
+        // One entry puff, then intermittent small groups even at rest.
+        // Local randomness must not advance the game's random sequence.
+        if (entry || now >= _nextBubbleTime)
+        {
+            Vector3 origin = head + player.transform.forward * 0.13f;
+            Bubbles[_nextBurst] = new Vector4(origin.x, origin.y, origin.z, now);
+            _bubbleCounts[_nextBurst] = entry ? 7 : BubbleRandom.Next(1, 4) + (swimming ? 1 : 0);
+            _material.SetVectorArray(BubblesId, Bubbles);
+            _material.SetVector(BubbleCountsId, _bubbleCounts);
+            _nextBurst = (_nextBurst + 1) % Breaths;
+            float jitter = (float)BubbleRandom.NextDouble();
+            _nextBubbleTime = now + (swimming ? 0.85f + jitter * 0.8f : 1.55f + jitter * 1.35f);
+        }
+
+        if (!swimming) return;
+        // Distance spacing at ordinary speeds, with a hard rate cap.
+        // Query encumbrance and stamina only when a sample is due.
+        Vector4 last = Wake[(_nextStroke + Strokes - 1) % Strokes];
+        bool stroke = last.w == 0f || (now - last.w >= 0.1f && (center - (Vector3)last).sqrMagnitude >= 0.16f);
+        if (!stroke && now < _nextBottomCheck) return;
+        bool fast = speed >= 1f && diver.IsFastSwimEnabled() && player.HaveStamina();
+        Vector3 direction = velocity / speed;
+        if (fast && stroke)
+        {
+            Wake[_nextStroke] = new Vector4(center.x, center.y, center.z, now);
+            WakeFlow[_nextStroke] = new Vector4(direction.x, direction.y, direction.z, Mathf.Clamp01(speed / 5f));
+            _material.SetVectorArray(WakeId, Wake);
+            _material.SetVectorArray(WakeFlowId, WakeFlow);
+            _nextStroke = (_nextStroke + 1) % Strokes;
+        }
+
+        if (now < _nextBottomCheck) return;
+        _nextBottomCheck = now + (fast ? 0.52f : 0.78f);
+        if (!TryGetSeabed(feet, out Vector3 bottom)) return;
+        float strength = (fast ? 1f : 0.58f) * Mathf.Clamp01((1.45f - (feet.y - bottom.y)) / 1.1f);
+        Silt[_nextCloud] = new Vector4(bottom.x, bottom.y, bottom.z, now);
+        SiltFlow[_nextCloud] = new Vector4(direction.x, 0f, direction.z, strength);
+        _material.SetVectorArray(SiltId, Silt);
+        _material.SetVectorArray(SiltFlowId, SiltFlow);
+        _nextCloud = (_nextCloud + 1) % Clouds;
     }
 
-    private static void ClearBubbles()
+    private static bool TryGetSeabed(Vector3 feet, out Vector3 bottom)
     {
-        if (!_submerged) return;
-        _submerged = false;
-        _nextBurst = 0;
-        Array.Clear(Bubbles, 0, Bubbles.Length);
-        if (_material != null) _material.SetVectorArray(BubblesId, Bubbles);
+        // Test the nearest solid, not just terrain through a floor or boulder.
+        bottom = default;
+        if (!Physics.Raycast(feet + Vector3.up * 0.35f, Vector3.down, out var hit, 1.8f,
+                BottomMask, QueryTriggerInteraction.Ignore) || hit.normal.y < 0.86f ||
+            !hit.collider.TryGetComponent<Heightmap>(out var ground)) return false;
+
+        // Vanilla uses GenericGround for ocean terrain. Match IsCleared's
+        // half-texel offset; the blue paint channel denotes stone paving.
+        Texture2D paint = ground.GetPaintMask();
+        if (paint == null || !paint.isReadable) return false;
+        Vector3 point = hit.point;
+        if (ground.GetGroundMaterial(hit.normal, point) is not (FootStep.GroundMaterial.GenericGround
+                or FootStep.GroundMaterial.Mud or FootStep.GroundMaterial.Grass) ||
+            ground.GetPaintMask(point - new Vector3(0.5f, 0f, 0.5f)).b > 0.5f) return false;
+        bottom = point;
+        return true;
+    }
+
+    private static void ClearParticles()
+    {
+        if (ReferenceEquals(_swimmer, null)) return;
+        _swimmer = null;
+        _nextBurst = _nextStroke = _nextCloud = 0;
+        _nextBottomCheck = _disturbance = 0f;
+        _bubbleCounts = Vector4.zero;
+        Array.Clear(Bubbles, 0, Breaths);
+        Array.Clear(Wake, 0, Strokes);
+        Array.Clear(Silt, 0, Clouds);
+        if (_material == null) return;
+        _material.SetVector(SwimmerId, Vector4.zero);
+        _material.SetVector(BubbleCountsId, _bubbleCounts);
+        _material.SetVectorArray(BubblesId, Bubbles);
+        _material.SetVectorArray(WakeId, Wake);
+        _material.SetVectorArray(SiltId, Silt);
     }
 
     private static void Detach()
@@ -213,7 +359,7 @@ internal static class UnderwaterSurfaceRenderer
     internal static void ResetAll()
     {
         Detach();
-        ClearBubbles();
+        ClearParticles();
         if (_unavailable) LegacyWaterSurface.ResetAll();
     }
 

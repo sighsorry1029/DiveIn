@@ -67,14 +67,42 @@ public static class BuildUnderwater
         var mote = Read("DustMoteParticle.png", 256);
         var bubble = Read("bubble01.png", 64);
         const int n = 128;
-        var masks = new Texture2D(n, n, TextureFormat.RG16, true, true) {
+        var masks = new Texture2D(n, n, TextureFormat.RGBA32, true, true) {
             filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp
         };
+        // Two irregular groups of fine bubbles in the remaining channels.
+        // Bake once, rather than drawing each tiny ring as its own quad.
+        float[] Foam(int seed, int count)
+        {
+            var random = new System.Random(seed);
+            float Next() => (float)random.NextDouble();
+            var pixels = new float[n * n];
+            for (int i = 0; i < count; i++)
+            {
+                float angle = Next() * Mathf.PI * 2;
+                float radius = n * (0.06f + 0.33f * Next());
+                float cx = n * 0.5f + radius * Mathf.Cos(angle);
+                float cy = n * 0.5f + radius * Mathf.Sin(angle) * 0.72f;
+                float size = 3f + 10f * Next() * Next();
+                for (int y = (int)(cy - size); y <= cy + size; y++)
+                for (int x = (int)(cx - size); x <= cx + size; x++)
+                {
+                    float u = (x + 0.5f - cx) / (2 * size) + 0.5f;
+                    float v = (y + 0.5f - cy) / (2 * size) + 0.5f;
+                    float alpha = bubble.GetPixelBilinear(u, v).a + 0.37f * mote.GetPixelBilinear(u, v).a;
+                    pixels[y * n + x] = Mathf.Max(pixels[y * n + x], Mathf.Clamp01(alpha));
+                }
+            }
+            return pixels;
+        }
+        var sparse = Foam(7741, 23);
+        var dense = Foam(2148, 54);
         for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++)
         {
             float u = (x + 0.5f) / n, v = (y + 0.5f) / n;
-            masks.SetPixel(x, y, new Color(mote.GetPixelBilinear(u, v).a, bubble.GetPixelBilinear(u, v).a, 0));
+            masks.SetPixel(x, y, new Color(mote.GetPixelBilinear(u, v).a, bubble.GetPixelBilinear(u, v).a,
+                sparse[y * n + x], dense[y * n + x]));
         }
         masks.Apply(true, false);
         UnityEngine.Object.DestroyImmediate(mote);
@@ -85,22 +113,32 @@ public static class BuildUnderwater
     private static Texture2D BakeSlopes(out Texture2D focus)
     {
         // Integer wave vectors make the height derivatives periodic on both axes.
-        const int n = 256;
+        const int n = 512;
         var random = new System.Random(4573);
         var slope = new Vector2[n * n];
         focus = null;
-        for (int wave = 0; wave < 72; wave++)
+        // Extend the existing spectrum to ~175 cycles per tile, below Nyquist.
+        for (int wave = 0; wave < 93; wave++)
         {
             float a = (float)random.NextDouble() * 2f * Mathf.PI;
             float f = 2.5f * Mathf.Pow(2, wave / 15f);
             var k = new Vector2(Mathf.Round(Mathf.Cos(a) * f), Mathf.Round(Mathf.Sin(a) * f));
             var amplitude = k.normalized * (0.105f / Mathf.Pow(f, 0.17f));
+            amplitude *= 1f - 0.65f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(68f, 176f, f));
             float phase = (float)random.NextDouble() * 2f * Mathf.PI;
             for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++)
                 slope[y * n + x] += amplitude * Mathf.Sin((x * k.x + y * k.y) * (2f * Mathf.PI / n) + phase);
-            // Bake the ray convergence before adding the high-frequency surface ripples.
-            if (wave == 31) focus = BakeCaustics(slope, n);
+            // Keep the original 256² receiver and its ray offsets independent of surface detail.
+            if (wave == 31)
+            {
+                const int size = 256;
+                var low = new Vector2[size * size];
+                for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    low[y * size + x] = slope[(y * n + x) * (n / size)];
+                focus = BakeCaustics(low, size);
+            }
         }
         var map = new Texture2D(n, n, TextureFormat.RG16, true, true) {
             wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear

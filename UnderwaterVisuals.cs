@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using UnityEngine;
 
@@ -14,12 +15,18 @@ internal static class UnderwaterVisualState
     private static float _originalFogDensity;
     private static Color _appliedFogColor;
     private static float _appliedFogDensity;
+    private static int _sunFogId;
+    private static Color _originalSunFog;
+    internal static Color SunFog { get; private set; }
+    private static int _opticalFrame = -1;
+    private static float _opticalDepth;
 
     internal static void ApplyCameraOverride(GameCamera gameCamera)
     {
         if (_cameraWithOverride != gameCamera)
         {
             ResetCamera();
+            ResetFog();
             _originalMinWaterDistance = gameCamera.m_minWaterDistance;
             _cameraWithOverride = gameCamera;
         }
@@ -33,18 +40,43 @@ internal static class UnderwaterVisualState
         gameCamera.m_minWaterDistance = _appliedMinWaterDistance;
     }
 
+    // At the slider midpoints the light above the 15% floor halves every 55 m.
+    // Water limits sight even just below the surface; its density approaches a
+    // ceiling instead of growing without bound in deep, modded oceans.
+    internal static (float Brightness, float Density) EvaluateOptics(float depth, float darkness, float murkiness)
+    {
+        float light = (float)Math.Pow(0.5, depth * (2f * darkness) / 55f);
+        float density = 0.045f + 0.145f * depth / (depth + 80f);
+        return (0.15f + 0.85f * light, density * (2f * murkiness));
+    }
+
+    // Relative to the existing, smoothed water colour. Upward scatter is
+    // strongest at mid-depth and vanishes as daylight approaches the floor.
+    internal static (float Up, float Down) DirectionalLight(float brightness, float murkiness, float daylight)
+    {
+        float lost = 1f - brightness;
+        float contrast = lost * Math.Min(1f, 2f * murkiness) * (0.25f + 0.75f * daylight);
+        return (contrast * 1.12f * (brightness - 0.15f), contrast * (0.46f - 0.24f * lost));
+    }
+
     internal static float ApplyFogOverride(float cameraDepth)
     {
         Color currentFogColor = RenderSettings.fogColor;
         float currentFogDensity = RenderSettings.fogDensity;
         if (!_fogOverrideActive)
         {
+            _sunFogId = Shader.PropertyToID("_SunFogColor");
+            _originalSunFog = Shader.GetGlobalColor(_sunFogId);
             _originalFogColor = currentFogColor;
             _originalFogDensity = currentFogDensity;
             _fogOverrideActive = true;
         }
         else
         {
+            Color currentSunFog = Shader.GetGlobalColor(_sunFogId);
+            if (!currentSunFog.Equals(SunFog))
+                _originalSunFog = currentSunFog;
+
             if (!currentFogColor.Equals(_appliedFogColor))
             {
                 _originalFogColor = currentFogColor;
@@ -56,20 +88,35 @@ internal static class UnderwaterVisualState
             }
         }
 
+        // Average out wave crests for light and fog only. Keep camera clearance,
+        // surface geometry and caustic projection tied to the actual waterline.
+        int frame = Time.frameCount;
+        if (_opticalFrame < 0 || Mathf.Abs(cameraDepth - _opticalDepth) > 12f)
+            _opticalDepth = cameraDepth;
+        else if (_opticalFrame != frame)
+            _opticalDepth = Mathf.Lerp(_opticalDepth, cameraDepth, 1f - Mathf.Exp(-Time.deltaTime * 1.8f));
+        _opticalFrame = frame;
+
+        var (brightness, density) = EvaluateOptics(_opticalDepth,
+            ServerSyncModTemplatePlugin._underwaterDarkness.Value,
+            ServerSyncModTemplatePlugin._underwaterMurkiness.Value);
         // Preserve EnvMan's interpolated weather and dawn/dusk rather than selecting a day/night preset.
-        float deep = 1f - Mathf.Exp(-cameraDepth * 0.065f);
         Color water = Color.Lerp(_originalFogColor, Color.white * _originalFogColor.grayscale, 0.8f);
-        Color tint = Color.Lerp(new Color(0.89f, 1f, 0.96f), new Color(0.7f, 0.84f, 0.93f), deep);
-        float brightnessMultiplier = 1f - Mathf.Clamp01(
-            cameraDepth * ServerSyncModTemplatePlugin.GetUnderwaterDarknessFactor());
-        _appliedFogColor = water * tint * brightnessMultiplier;
+        Color tint = Color.Lerp(new Color(0.89f, 1f, 0.96f), new Color(0.60f, 0.82f, 1f), 1f - brightness);
+        // EnvMan supplies display-space colours, while the falloff describes
+        // light energy. Scaling the colours directly crushes deep-water shadows.
+        float exposure = Mathf.LinearToGammaSpace(brightness);
+        _appliedFogColor = water * tint * exposure;
         _appliedFogColor.a = 1f;
-        _appliedFogDensity = Mathf.Max(
-            0f,
-            _originalFogDensity + cameraDepth * ServerSyncModTemplatePlugin.GetUnderwaterVisibilityFalloff());
+        // Valheim fogs terrain toward a separate sun colour. The same haze must
+        // reach the surface shader or a bright stripe survives below the horizon.
+        SunFog = Color.Lerp(_appliedFogColor, _originalSunFog * exposure,
+            0.15f + 0.72f * Mathf.Exp(-_opticalDepth / 28f));
+        Shader.SetGlobalColor(_sunFogId, SunFog);
+        _appliedFogDensity = Mathf.Max(0f, _originalFogDensity + density);
         RenderSettings.fogColor = _appliedFogColor;
         RenderSettings.fogDensity = _appliedFogDensity;
-        return brightnessMultiplier;
+        return brightness;
     }
 
     internal static void Release()
@@ -116,7 +163,12 @@ internal static class UnderwaterVisualState
             RenderSettings.fogDensity = _originalFogDensity;
         }
 
+        if (Shader.GetGlobalColor(_sunFogId).Equals(SunFog))
+            Shader.SetGlobalColor(_sunFogId, _originalSunFog);
+
         _fogOverrideActive = false;
+        _opticalFrame = -1;
+        _opticalDepth = 0f;
     }
 }
 

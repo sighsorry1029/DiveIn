@@ -30,7 +30,8 @@ For multiplayer, install DiveIn on the host or dedicated server and on each play
 - **Equipment:** In `Water Equipment Mode`, the default `Blacklist` keeps listed items restricted while swimming; an empty list excludes nothing. Switch to `Whitelist` and enter `Hammer, Hoe` in `Water Equipment Whitelist` to allow just those tools. An empty whitelist grants no exceptions.
 - **Speed and stamina:** Fast Swim doubles speed and moving stamina cost by default. Tune them separately, or set `Fast Swim Speed Multiplier` to `1` to disable it. Depth can increase stamina drain even while you're still.
 - **Recovery:** By default, stamina regenerates at half speed on the surface and not at all underwater. Raise `Midwater Stamina Regen Rate` to recover during a dive. Eitr has separate surface and underwater rates.
-- **Combat and visibility:** Underwater shots start with half their normal speed, lifetime, and damage. Each multiplier can be changed independently. For a brighter or clearer dive, lower `Darkness Factor` or `Murkiness Factor`.
+- **Combat:** Underwater shots start with half their normal speed, lifetime, and damage. Each multiplier can be changed independently.
+- **Visibility:** The server sets `Underwater Darkness` (how quickly light fades with depth) and `Underwater Murkiness` (how far you can see, even in shallow water). Both range from `0` to `1` and default to `0.5`. Set either to `0` to turn off that effect without removing weather fog.
 
 **Creature diving** is configured separately in `BepInEx/config/DiveIn.yaml` on the host or server. Assign creatures to groups to set their patrol depths and how they pursue a target. Groups can also retreat from shallow water or stay at their spawn depth instead of floating up when they first appear.
 

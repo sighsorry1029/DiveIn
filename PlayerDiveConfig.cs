@@ -28,9 +28,6 @@ public partial class ServerSyncModTemplatePlugin
         Whitelist
     }
 
-    internal const float DefaultUnderwaterDarknessFactor = 0.5f;
-    internal const float DefaultUnderwaterVisibilityFalloff = 0.25f;
-
     internal static ConfigEntry<WaterEquipmentMode> _waterEquipmentMode = null!;
     internal static ConfigEntry<string> _waterEquipmentBlacklist = null!;
     internal static ConfigEntry<string> _waterEquipmentWhitelist = null!;
@@ -53,8 +50,8 @@ public partial class ServerSyncModTemplatePlugin
     internal static ConfigEntry<float> _playerProjectileUnderwaterDamageMultiplier = null!;
     internal static ConfigEntry<KeyboardShortcut> _playerDiveAscendShortcut = null!;
     internal static ConfigEntry<KeyboardShortcut> _playerDiveDescendShortcut = null!;
-    internal static ConfigEntry<float> _underwaterDarknessFactor = null!;
-    internal static ConfigEntry<float> _underwaterVisibilityFalloff = null!;
+    internal static ConfigEntry<float> _underwaterDarkness = null!;
+    internal static ConfigEntry<float> _underwaterMurkiness = null!;
     private static (KeyboardShortcut Shortcut, string Text)? _ascendKeyHint;
     private static (KeyboardShortcut Shortcut, string Text)? _descendKeyHint;
 
@@ -264,22 +261,22 @@ public partial class ServerSyncModTemplatePlugin
             _swimHudMode.SetSerializedValue(savedSwimHudMode);
         }
 
-        _underwaterDarknessFactor = config(
+        _underwaterDarkness = config(
             "2 - Player Diving",
-            "Darkness Factor",
-            DefaultUnderwaterDarknessFactor,
+            "Underwater Darkness",
+            0.5f,
             new ConfigDescription(
-                "Underwater darkness per meter below the surface at the camera. 1 means 1% per meter, so 30m gives 30%.",
-                new AcceptableValueRange<float>(0f, 3f),
+                "How quickly daylight fades as the camera dives deeper. 0 disables depth dimming, 0.5 is normal, 1 is darkest. Does not change fog density.",
+                new AcceptableValueRange<float>(0f, 1f),
                 new ConfigurationManagerAttributes { Order = 92 }),
             synchronizedSetting: true);
-        _underwaterVisibilityFalloff = config(
+        _underwaterMurkiness = config(
             "2 - Player Diving",
-            "Murkiness Factor",
-            DefaultUnderwaterVisibilityFalloff,
+            "Underwater Murkiness",
+            0.5f,
             new ConfigDescription(
-                "Extra fog density per meter below the surface at the camera. 1 adds 0.01 per meter, so 30m adds 0.30.",
-                new AcceptableValueRange<float>(0f, 3f),
+                "How quickly distant objects fade underwater, even in the shallows. 0 keeps only weather fog, 0.5 is normal, 1 is murkiest. Visibility decreases gradually with depth.",
+                new AcceptableValueRange<float>(0f, 1f),
                 new ConfigurationManagerAttributes { Order = 91 }),
             synchronizedSetting: true);
     }
@@ -316,16 +313,6 @@ public partial class ServerSyncModTemplatePlugin
         {
             configFile.SaveOnConfigSet = saveOnSet;
         }
-    }
-
-    internal static float GetUnderwaterDarknessFactor()
-    {
-        return Mathf.Max(0f, _underwaterDarknessFactor.Value) * 0.01f;
-    }
-
-    internal static float GetUnderwaterVisibilityFalloff()
-    {
-        return Mathf.Max(0f, _underwaterVisibilityFalloff.Value) * 0.01f;
     }
 
     internal static bool IsSwimRunEnabled()

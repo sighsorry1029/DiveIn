@@ -131,8 +131,55 @@ CheckSwimHud(mod);
 KeyHintsCallerChecks.Run(mod, module, targets);
 WaterEquipmentChecks.Run(mod, equipment);
 CheckWaterSurfaceScope(module);
+CheckUnderwaterOptics(mod);
 PathOfValheimanChecks.Run(mod, module, args.Length == 4 ? Path.GetFullPath(args[3]) : null);
 Console.WriteLine("Compatibility checks passed. Gameplay, Unity callbacks, rendering and multiplayer remain in-game checks.");
+
+static void CheckUnderwaterOptics(Assembly mod)
+{
+    var state = mod.GetType("ServerSyncModTemplate.UnderwaterVisualState", true);
+    var optics = AccessTools.Method(state, "EvaluateOptics")
+        .CreateDelegate<Func<float, float, float, (float Brightness, float Density)>>();
+    var column = AccessTools.Method(state, "DirectionalLight")
+        .CreateDelegate<Func<float, float, float, (float Up, float Down)>>();
+    var last = optics(0, 0.5f, 0.5f);
+    if (last.Brightness != 1 || last.Density is < 0.04f or > 0.05f)
+        throw new Exception("Shallow water visibility outside the design range");
+    for (int depth = 1; depth <= 150; depth++)
+    {
+        var normal = optics(depth, 0.5f, 0.5f);
+        if (!(normal.Brightness < last.Brightness && normal.Density > last.Density) ||
+            optics(depth, 0, 0.5f) != (1f, normal.Density) || optics(depth, 0.5f, 0) != (normal.Brightness, 0f))
+            throw new Exception($"Non-progressive or coupled underwater settings at {depth} m");
+        last = normal;
+        var previous = optics(depth, 0, 0);
+        for (int step = 1; step <= 100; step++)
+        {
+            var current = optics(depth, step / 100f, step / 100f);
+            if (!(current.Brightness >= 0.15f && current.Brightness < previous.Brightness &&
+                  current.Density > previous.Density && current.Density < 0.38f))
+                throw new Exception($"Saturated underwater slider at {depth} m, {step}%");
+            previous = current;
+        }
+    }
+    if (last.Brightness is < 0.26f or > 0.30f || last.Density is < 0.13f or > 0.15f)
+        throw new Exception("Deep ocean outside the design range");
+    float dayUp = 0, dayDown = 0;
+    for (int depth = 0; depth <= 150; depth++)
+    {
+        float light = optics(depth, 0.5f, 0.5f).Brightness;
+        var day = column(light, 0.5f, 1f);
+        var night = column(light, 0.5f, 0f);
+        if (column(light, 0, 1) != (0, 0) || column(1, 0.5f, 1) != (0, 0) ||
+            day.Up is < 0 or > 0.21f || day.Down < dayDown || day.Down > 0.21f ||
+            (depth < 55 && day.Up < dayUp) || (depth > 55 && day.Up > dayUp) ||
+            night.Up != day.Up * 0.25f || night.Down != day.Down * 0.25f)
+            throw new Exception($"Unexpected directional contrast at {depth} m");
+        (dayUp, dayDown) = day;
+    }
+    Console.WriteLine("PASS: vertical contrast follows optical depth, peaks near 55 m overhead, weaker at night, neutral at zero settings.");
+    Console.WriteLine("PASS: underwater visibility, independent controls and slider response through 150 m.");
+}
 
 // Check retirement and retained call wiring only; this does not execute Unity material operations.
 static void CheckWaterSurfaceScope(ModuleDefinition module)
@@ -166,17 +213,29 @@ static void CheckWaterSurfaceScope(ModuleDefinition module)
     RequireCalls("UnderwaterSurfaceRenderer", "UpdateLighting",
         "WaterVolume.Depth", "WaterVolume.CalcWave", "WorldGenerator.DeepNorthWaveFade",
         "Renderer.get_sharedMaterial", "Material.GetFloat", "EnvMan.GetWindDir", "EnvMan.IsDaylight",
-        "Camera.get_actualRenderingPath", "UnderwaterSurfaceRenderer.UpdateBubbles");
-    RequireCalls("UnderwaterSurfaceRenderer", "UpdateBubbles", "PlayerDiveController.IsHeadUnderwater",
+        "Camera.get_actualRenderingPath", "UnderwaterSurfaceRenderer.UpdateParticles",
+        "UnderwaterVisualState.DirectionalLight", "UnderwaterSurfaceRenderer.UpdateAeration");
+    RequireCalls("UnderwaterSurfaceRenderer", "UpdateAeration", "WaterVolume.CalcWave", "Material.SetVectorArray");
+    RequireCalls("UnderwaterSurfaceRenderer", "UpdateParticles", "PlayerDiveController.IsHeadUnderwater",
         "PlayerDiveController.HasSwimInput", "PlayerDiveController.IsFastSwimEnabled",
-        "Character.GetHeadPoint", "Material.SetVectorArray");
+        "PlayerDiveController.IsMovementSuppressedForCombat", "Character.GetVelocity",
+        "Character.GetHeadPoint", "Material.SetVectorArray", "UnderwaterSurfaceRenderer.TryGetSeabed");
+    RequireCalls("UnderwaterSurfaceRenderer", "TryGetSeabed", "Physics.Raycast",
+        "Heightmap.GetGroundMaterial", "Heightmap.GetPaintMask");
     RequireCalls("UnderwaterSurfaceRenderer", "Load",
         "AssetBundle.LoadFromMemory", "CommandBuffer.DrawProcedural", "CommandBuffer.DrawMesh");
+    var draws = module.GetType("ServerSyncModTemplate.UnderwaterSurfaceRenderer")
+        .Methods.Single(m => m.Name == "Load").Body.Instructions
+        .Select(i => i.Operand).OfType<MethodReference>()
+        .Where(m => m.DeclaringType.Name == "CommandBuffer" && m.Name.StartsWith("Draw", StringComparison.Ordinal))
+        .Select(m => m.Name);
+    if (!draws.SequenceEqual(new[] { "DrawProcedural", "DrawMesh", "DrawProcedural" }))
+        throw new Exception("Expected absorption, surface and a shared shaft/particle draw in that order.");
     RequireCalls("UnderwaterSurfaceRenderer", "Detach", "Camera.RemoveCommandBuffer");
     RequireCalls("UnderwaterSurfaceRenderer", "ResetAll", "UnderwaterSurfaceRenderer.Detach",
-        "UnderwaterSurfaceRenderer.ClearBubbles", "LegacyWaterSurface.ResetAll");
+        "UnderwaterSurfaceRenderer.ClearParticles", "LegacyWaterSurface.ResetAll");
     RequireCalls("UnderwaterSurfaceRenderer", "Release", "CommandBuffer.Release", "AssetBundle.Unload");
-    Console.WriteLine($"PASS: embedded underwater bundle ({bundle.Length} bytes), camera, caustics, bubbles, fallback and cleanup calls.");
+    Console.WriteLine($"PASS: embedded underwater bundle ({bundle.Length} bytes), three ordered draws, camera, caustics, bubbles, wake, seabed, fallback and cleanup calls.");
 }
 
 // Exercise the production row policy and config migration without constructing Unity objects.

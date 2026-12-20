@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.1
+
+- Distant objects now fade into the water even in the shallows. Daylight fades more gradually on deep dives, and looking up toward the surface is brighter than looking down into the depths.
+- Added finer wind-driven ripples and glints of sunlight to the view from below. With deferred rendering, soft shafts of light filter through calm, sunlit shallows. Rough seas stir up patches of tiny bubbles beneath the waves.
+- Bubbles now rise occasionally even when you stay still underwater. Swimming disturbs nearby particles and can stir up sediment close to the seabed. Fast Swim leaves a short wake only while you move.
+
+**Updating:** Update the server and all clients together. `Underwater Darkness` and `Underwater Murkiness` replace `Darkness Factor` and `Murkiness Factor` under `2 - Player Diving`. Both settings remain server-synced and now range from `0` to `1` (default `0.5`). Previous values are not carried over.
+
 ## 1.3.0
 
 - Reworked the view from below the surface. Distant water now fades into the haze instead of ending in a visible square, and nearby waves follow Valheim's wind and swells.
