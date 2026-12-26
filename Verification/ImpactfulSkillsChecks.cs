@@ -40,6 +40,7 @@ internal static partial class PathOfValheimanChecks
         {
             Invoke("Reset");
             Invoke("Bind", skills);
+            var start = BeginWaterChecks(plugin);
             foreach (var (target, name, patch, original, replacement, povPatch, povGate) in gates)
             {
                 var dive = Method(_equipment, target.Name + name + "Transpiler");
@@ -69,7 +70,11 @@ internal static partial class PathOfValheimanChecks
                 Call("Reset");
             }
 
-            Invoke("CompleteInitialization");
+            Assert(!(bool)Field(compat, "_ready").GetValue(null)!, "ImpactfulSkills became active while waiting for Start");
+            start();
+            start();
+            Assert(Harmony.GetPatchInfo(Method(skills, "BlockRangedAttacks"))?.Prefixes.Count(
+                p => p.owner == ModId + ".ImpactfulSkills") == 1, "Repeated Start duplicated a ranged attack hook");
             Assert((bool)Field(compat, "_ready").GetValue(null)!, "Complete equipment contract did not activate");
             // The remote Unity helper reads non-public Humanoid fields, which the CLR host forbids.
             // Stub its answer rather than changing access to the original game assembly.

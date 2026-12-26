@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Configuration;
@@ -18,7 +19,7 @@ namespace ServerSyncModTemplate;
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.3.2";
+    internal const string ModVersion = "1.3.3";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 
@@ -38,6 +39,7 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
     private readonly object _reloadLock = new();
     private string? _lastConfigFileText;
     private bool _isShuttingDown;
+    private bool _waterChecksPending;
     private float _nextPovContractCheck;
 
     public enum Toggle
@@ -62,9 +64,7 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
             PathOfValheimanCompat.Initialize();
             ImpactfulSkillsCompat.Initialize();
             _harmony.PatchAll(Assembly.GetExecutingAssembly());
-            ImpactfulSkillsCompat.CompleteInitialization();
-            PathOfValheimanCompat.CompleteInitialization();
-            PathOfValheimanCompat.Maintain();
+            CheckWaterPatches();
             DiveLocalization.Register();
             SetupConfigWatcher();
             SetupMonsterDiveYamlWatcher();
@@ -81,6 +81,47 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         {
             Config.SaveOnConfigSet = saveOnSet;
         }
+    }
+
+    private void CheckWaterPatches()
+    {
+        // StartupAccelerator can publish Harmony registrations before running the transpilers.
+        // Leave both integrations inactive until their normal checks succeed.
+        _waterChecksPending = (ImpactfulSkillsCompat.AwaitingTranspilers || PathOfValheimanCompat.AwaitingTranspilers)
+            && StartupAcceleratorDelaysPatches();
+        if (!_waterChecksPending) CompleteWaterChecks();
+    }
+
+    private static bool StartupAcceleratorDelaysPatches()
+    {
+        try
+        {
+            MethodInfo? update = typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions")?
+                .GetMethod("UpdateWrapper", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.DeclaredOnly);
+            return update != null && Harmony.GetPatchInfo(update)?.Prefixes.Any(p =>
+                p.owner == "org.bepinex.patchers.startupaccelerator.delayed_patcher" &&
+                p.PatchMethod.DeclaringType?.FullName == "StartupAccelerator.StartupAccelerator+InterceptChainloader" &&
+                p.PatchMethod.Name == "SkipUpdates") == true;
+        }
+        catch (Exception ex)
+        {
+            ServerSyncModTemplateLogger.LogWarning("Cannot identify delayed Harmony patching. Checking water hooks immediately. " + ex.Message);
+            return false;
+        }
+    }
+
+    private static void CompleteWaterChecks()
+    {
+        ImpactfulSkillsCompat.CompleteInitialization();
+        PathOfValheimanCompat.CompleteInitialization();
+        PathOfValheimanCompat.Maintain();
+    }
+
+    private void Start()
+    {
+        if (!_waterChecksPending) return;
+        _waterChecksPending = false;
+        CompleteWaterChecks();
     }
 
     private void OnDestroy()
@@ -103,6 +144,7 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         }
 
         _isShuttingDown = true;
+        _waterChecksPending = false;
         TryCleanup(PathOfValheimanCompat.Reset, "Path of Valheiman integration");
         TryCleanup(_harmony.UnpatchSelf, "Harmony patches");
         TryCleanup(ImpactfulSkillsCompat.Reset, "ImpactfulSkills integration");

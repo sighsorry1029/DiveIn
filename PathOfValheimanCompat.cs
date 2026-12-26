@@ -33,6 +33,8 @@ internal static class PathOfValheimanCompat
     private static Harmony? _hooks;
     private static Patches[]? _checkedPatches;
     private static bool _hideWired, _equipWired, _ready, _failed;
+    private static bool HooksWired => _hideWired && _equipWired && ActivationWired.Count == 3;
+    internal static bool AwaitingTranspilers => Installed && !_failed && !HooksWired;
 
     internal static void Initialize()
     {
@@ -156,7 +158,7 @@ internal static class PathOfValheimanCompat
                 throw new InvalidOperationException("Unexpected PoV water patch registration: " + contract.Target.Name);
         }
         if (!checkDiveIn) return;
-        if (!_hideWired || !_equipWired || ActivationWired.Count != 3)
+        if (!HooksWired)
             throw new InvalidOperationException("Incomplete DiveIn water takeover");
         for (int index = 2; index < _contracts.Length; index++)
         {

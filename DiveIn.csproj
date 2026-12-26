@@ -117,8 +117,8 @@
         <Reference Include="Unity.TextMeshPro">
             <HintPath>$(GamePath)\valheim_Data\Managed\Unity.TextMeshPro.dll</HintPath>
         </Reference>
-        <Reference Include="YamlDotNet" Condition="Exists('$(NuGetPackageRoot)yamldotnet\16.3.0\lib\net47\YamlDotNet.dll')">
-            <HintPath>$(NuGetPackageRoot)yamldotnet\16.3.0\lib\net47\YamlDotNet.dll</HintPath>
+        <Reference Include="YamlDotNet" Condition="Exists('$(NuGetPackageRoot)yamldotnet\18.1.2\lib\net47\YamlDotNet.dll')">
+            <HintPath>$(NuGetPackageRoot)yamldotnet\18.1.2\lib\net47\YamlDotNet.dll</HintPath>
             <Private>true</Private>
         </Reference>
     </ItemGroup>
@@ -171,7 +171,7 @@
           <PrivateAssets>all</PrivateAssets>
           <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
         </PackageReference>
-        <PackageReference Include="YamlDotNet" Version="16.3.0" />
+        <PackageReference Include="YamlDotNet" Version="18.1.2" />
     </ItemGroup>
     <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
     <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3
+
+- Fixed swimming and equipment compatibility with Path of Valheiman and ImpactfulSkills when StartupAccelerator delays their patches.
+- Updated YamlDotNet to 18.1.2.
+
 ## 1.3.2
 
 - Fixed the seabed showing through gaps in the water when swimming at the surface, especially when zoomed in during storms.

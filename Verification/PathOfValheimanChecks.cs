@@ -81,6 +81,7 @@ internal static partial class PathOfValheimanChecks
             Assert(!_compat.GetFields(Static).Any(f => f.Name is "_isMeleeWeapon" or "_allowsAttack" or "_keepsHandInWater" or "_shouldHideWithSwimming"), "Legacy policy delegates remain");
             CheckPolicies(isolate);
             CheckContracts();
+            CheckDelayedFailure(plugin);
             CheckImpactfulSkills(mod, module, isolate, povPath);
             if (povPath == null)
             {
@@ -233,6 +234,40 @@ internal static partial class PathOfValheimanChecks
         Console.WriteLine("PASS: modern contract accepts unrelated version/MVID identity; rejects legacy signatures, missing policies, changed activation/exit and extra water patches atomically.");
     }
 
+    private const string DelayOwner = "org.bepinex.patchers.startupaccelerator.delayed_patcher";
+
+    private static Action BeginWaterChecks(Type plugin, string? owner = DelayOwner)
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var host = RuntimeHelpers.GetUninitializedObject(plugin);
+        var wrapper = AccessTools.DeclaredMethod(typeof(Harmony).Assembly.GetType("HarmonyLib.PatchFunctions"), "UpdateWrapper");
+        var marker = owner == null ? null : new Harmony(owner);
+        try
+        {
+            marker?.Patch(wrapper, prefix: new HarmonyMethod(Method(
+                typeof(StartupAccelerator.StartupAccelerator.InterceptChainloader), "SkipUpdates")));
+            plugin.GetMethod("CheckWaterPatches", instance)!.Invoke(host, null);
+        }
+        finally { marker?.UnpatchSelf(); }
+        return () => plugin.GetMethod("Start", instance)!.Invoke(host, null);
+    }
+
+    private static void CheckDelayedFailure(Type plugin)
+    {
+        foreach (string? owner in new[] { null, "DiveIn.Verification.Unrelated", DelayOwner })
+        {
+            Call("Reset");
+            Installed(true);
+            var start = BeginWaterChecks(plugin, owner);
+            Assert((bool)Field(_compat, "_failed").GetValue(null)! == (owner != DelayOwner), "Incorrect decision on missing PoV hooks");
+            start();
+            Assert((bool)Field(_compat, "_failed").GetValue(null)! && !(bool)Field(_compat, "_ready").GetValue(null)!,
+                "Incomplete PoV hooks were accepted after Start");
+        }
+        Call("Reset");
+        Console.WriteLine("PASS: incomplete PoV hooks fail immediately or once at Start with the simulated StartupAccelerator prefix.");
+    }
+
     private static Type Fixture(int version, string change = "")
     {
         var name = new AssemblyName("PoVFixture" + System.Guid.NewGuid().ToString("N")) { Version = new Version(version, 0, 0, 0) };
@@ -327,6 +362,8 @@ internal static partial class PathOfValheimanChecks
             pov.Patch(target, prefix: kind == HarmonyPatchType.Prefix ? h : null,
                 postfix: kind == HarmonyPatchType.Postfix ? h : null, transpiler: kind == HarmonyPatchType.Transpiler ? h : null);
         }
+        Type plugin = _compat.Assembly.GetType("ServerSyncModTemplate.ServerSyncModTemplatePlugin", true)!;
+        var start = BeginWaterChecks(plugin);
         Call("InstallHooks");
         isolate.Patch(Method(_combat, "AttackStartPostfix"), transpiler: HM(nameof(EmptyBody)));
         isolate.Patch(Method(_combat, "CharacterUpdateSwimmingPostfix"), transpiler: HM(nameof(EmptyBody)));
@@ -340,7 +377,8 @@ internal static partial class PathOfValheimanChecks
                 postfix: kind == HarmonyPatchType.Postfix ? method : null, transpiler: kind == HarmonyPatchType.Transpiler ? method : null);
         }
         own.Patch(contracts[4].Item1, postfix: new HarmonyMethod(Method(_combat, "AttackStartPostfix")));
-        Call("CompleteInitialization");
+        Assert(!(bool)Field(_compat, "_ready").GetValue(null)!, "PoV became active while waiting for Start");
+        start();
         Assert((bool)Field(_compat, "_ready").GetValue(null)!, "Supplied PoV modern contract did not activate");
         // Only the live node read is mocked. PoV's three actual runtime hook bodies remain under our transpiler.
         isolate.Patch(Method(water, "Enabled"), prefix: HM(nameof(NodePrefix)));
@@ -408,8 +446,8 @@ internal static partial class PathOfValheimanChecks
             own.Unpatch(contracts[i].Item1, patch);
             own.Patch(contracts[i].Item1, transpiler: new HarmonyMethod(patch) { after = [PovId] });
         }
-        Call("CompleteInitialization");
-        Assert(Bool("ValidateForAction"), "Fresh initialization failed after cleanup");
+        BeginWaterChecks(plugin);
+        Assert(Bool("ValidateForAction"), "Fully wired PoV patches should be checked immediately even with StartupAccelerator present");
         var drop = HM(nameof(DropTakeoverGate)); drop.after = [ModId]; drop.priority = Priority.Last;
         other.Patch(contracts[1].Item1, transpiler: drop);
         Assert(!Bool("ValidateForAction"), "Downstream removal of the effective gate went unnoticed");
@@ -443,5 +481,17 @@ internal static partial class PathOfValheimanChecks
         }
         Type p = player.CreateType()!, t = attack.CreateType()!;
         return originals.Select((o, i) => (i == 4 ? t : p).GetMethod(o.Name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)!).ToArray();
+    }
+}
+
+// Only the prefix identity is simulated. The verifier controls when each real transpiler runs.
+namespace StartupAccelerator
+{
+    internal static class StartupAccelerator
+    {
+        internal static class InterceptChainloader
+        {
+            internal static void SkipUpdates() { }
+        }
     }
 }

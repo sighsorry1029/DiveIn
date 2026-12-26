@@ -21,6 +21,8 @@ internal static class ImpactfulSkillsCompat
     private static bool _ready, _failed;
     internal static bool HasEquipment => _hide != null || _failed;
     internal static bool Available => !HasEquipment || _ready;
+    private static bool GatesWired => Wired.Count == 3;
+    internal static bool AwaitingTranspilers => HasEquipment && !_failed && !GatesWired;
 
     internal static void Initialize()
     {
@@ -115,7 +117,7 @@ internal static class ImpactfulSkillsCompat
         if (!HasEquipment || _failed) return;
         try
         {
-            if (Wired.Count != 3) throw new InvalidOperationException("incomplete swimming equipment gates");
+            if (!GatesWired) throw new InvalidOperationException("incomplete swimming equipment gates");
             _hooks = new Harmony(HookId);
             _hooks.Patch(_ranged, prefix: new HarmonyMethod(typeof(ImpactfulSkillsCompat), nameof(RangedPrefix)));
             _ready = true;
