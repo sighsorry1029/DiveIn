@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.4
+
+- When Path of Valheiman is installed, DiveIn now logs which swimming equipment rules apply when you enter a world or the rules change. The log also tells you whether you need *Combat in the Depths*.
+- Fixed a case where DiveIn could override Path of Valheiman's equipment hiding rules after the integration failed.
+
+To use DiveIn's blacklist or whitelist without the node, the host can select **Dive In** under **Settings → Compatibility → Dive In → Underwater combat** in Path of Valheiman.
+
 ## 1.3.3
 
 - Fixed swimming and equipment compatibility with Path of Valheiman and ImpactfulSkills when StartupAccelerator delays their patches.

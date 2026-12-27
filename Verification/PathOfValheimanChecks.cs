@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
 using Mono.Cecil;
@@ -72,6 +73,7 @@ internal static partial class PathOfValheimanChecks
             isolate.Patch(AccessTools.Method(AccessTools.TypeByName("Humanoid"), "GetCurrentWeapon"), prefix: HM(nameof(WeaponPrefix)));
             Call("Reset");
             Assert(Bool("CanRestoreHiddenItems", (object?)null) && Bool("CanUseAttackInput", null, false) && Bool("CanUseBlockInput", (object?)null), "PoV absence changed");
+            Assert(Call("WaterCombatStatusChange", true) == null, "Reported a PoV selection without PoV");
             foreach (string name in new[] { "UpdateEquipment", "EquipItem" })
             {
                 var original = PatchProcessor.GetOriginalInstructions(AccessTools.DeclaredMethod(AccessTools.TypeByName("Humanoid"), name));
@@ -210,6 +212,10 @@ internal static partial class PathOfValheimanChecks
         Set("_ready", true); _throwNode = true; Swimming(false);
         Assert(!Bool("ShouldRunPovWaterCombat", _local) && (bool)Field(_compat, "_failed").GetValue(null)!, "Throwing PoV activation outside takeover did not fail closed");
         _throwNode = false; _povBlocks = true;
+        // PoV can restore a saved _ready after a later contract failure.
+        Set("_ready", true); Swimming(true);
+        Assert(!Bool("IsTakingOver", _local) && Bool("ShouldHideForSwimming", true, _local),
+            "A stale PoV bridge restore reactivated the failed hiding gate");
         Call("Reset");
         isolate.Unpatch(Method(_compat, "ValidateForAction"), Method(typeof(PathOfValheimanChecks), nameof(ValidActionPrefix)));
         Console.WriteLine("PASS: list-only swimming equipment, attacks and redraw (no node reads across acquisition/refund); lone shields/tools/bows/throwing, local/ground scope, upstream false, PoV fallback and hidden-reference preservation (mocked engine context).");
@@ -326,6 +332,65 @@ internal static partial class PathOfValheimanChecks
     }
     private static IEnumerable<CodeInstruction> RedrawBody() => [new(OpCodes.Call, Method(typeof(PathOfValheimanChecks), nameof(RecordRedraw))), new(OpCodes.Ret)];
 
+    private static string BrokenSide(string id) => throw new InvalidOperationException("PoV API failure");
+
+    private static void CheckWaterCombatStatus(Assembly pov, Harmony isolate, object tool)
+    {
+        string? Status(bool inWorld = true) => (string?)Call("WaterCombatStatusChange", inWorld);
+        Assert(Status(false) == null, "Menu reported active water combat");
+        Type? api = pov.GetType("Valheiman.Api.Compat");
+        if (api == null)
+        {
+            Assert(Status()?.Contains("DiveIn's equipment list") == true && Status() == null,
+                "A missing optional PoV menu should not disable or repeatedly log the takeover");
+            Console.WriteLine("PASS: PoV without a compatibility menu reports active rules once.");
+            return;
+        }
+
+        // Use the supplied feature, public SideOf and bridge. Substitute only plugin discovery
+        // and a memory-only host setting, without starting Unity or touching a profile.
+        Type modes = pov.GetType("PassiveTree.Compat.CompatModes", true)!;
+        Type bridge = pov.GetType("PassiveTree.Compat.DiveInBridge", true)!;
+        object feature = Method(modes, "Find").Invoke(null, [ModId + ".underwater-combat"])!;
+        var setting = feature.GetType().GetProperty("Setting")!;
+        var hold = (Action<bool>)feature.GetType().GetField("Hold")!.GetValue(feature)!;
+        var cfg = new ConfigFile(Path.Combine(Path.GetTempPath(), $"DiveIn-PoV-{Guid.NewGuid():N}.cfg"), false) { SaveOnConfigSet = false };
+        var entry = cfg.Bind("13. Compatibility", "Dive In - Underwater combat", 0, "");
+        var installed = Method(modes, "Installed");
+        isolate.Patch(installed, prefix: HM(nameof(TruePrefix)));
+        try
+        {
+            Field(bridge, "ready").SetValue(null, Field(_compat, "_ready"));
+            setting.SetValue(feature, entry);
+            foreach (var (mode, label) in new[] { (0, "PoV (0)"), (2, "Dive In (2)"), (1, "Both (1)"), (0, "PoV (0)"), (1, "Both (1)") })
+            {
+                entry.Value = mode;
+                hold(mode == 0);
+                string? message = Status();
+                Assert(message != null && message.Contains(label) &&
+                    message.Contains(mode == 0 ? "PoV requires" : "DiveIn's equipment list"), "Wrong water combat state: " + message);
+                Assert(Bool("IsTakingOver", _local) == (mode != 0) && Status() == null, "Status changed gameplay or repeated");
+                Assert(Bool("ShouldBlockWaterEquip", true, _local, tool) == (mode == 0), "Wrong tool policy without the node");
+            }
+            Assert(Status(false) == null && Status()?.Contains("Both (1)") == true, "No report after rejoining");
+            hold(true);
+            Assert(Status()?.Contains("PoV requires") == true, "Reported the menu choice instead of the effective rules");
+            hold(false);
+            Assert(Status()?.Contains("DiveIn's equipment list") == true, "Missed a restored takeover");
+            Set("_sideOf", Method(typeof(PathOfValheimanChecks), nameof(BrokenSide)));
+            Assert(Status()?.Contains("unknown") == true && Status() == null && Bool("IsTakingOver", _local)
+                && Field(_compat, "_sideOf").GetValue(null) == null, "A broken diagnostics API affected gameplay or kept retrying");
+        }
+        finally
+        {
+            hold(false);
+            setting.SetValue(feature, null);
+            Field(bridge, "ready").SetValue(null, null);
+            isolate.Unpatch(installed, Method(typeof(PathOfValheimanChecks), nameof(TruePrefix)));
+        }
+        Console.WriteLine("PASS: PoV SideOf + DiveInBridge (isolated): 0/2/1, actual rules, deduplication and rejoin.");
+    }
+
     private static void CheckActualComposition(Type water, Harmony isolate, Harmony pov, Harmony own, Harmony other)
     {
         var contractArray = (Array)Field(_compat, "_contracts").GetValue(null)!;
@@ -385,6 +450,9 @@ internal static partial class PathOfValheimanChecks
         _ground = false; _throwNode = false; _restricted = null; _reads = 0;
         Swimming(true); Hands(null, null);
         object tool = Item("Tool"), bow = Item("Bow", "Projectile");
+        _node = false;
+        CheckWaterCombatStatus(water.Assembly, isolate, tool);
+        _reads = 0;
         object attack = RuntimeHelpers.GetUninitializedObject(targets[4].DeclaringType!);
         object?[] attackArgs = [ _local, null, null, null, null, bow, null, 0f, 0f ];
         foreach (bool learned in new[] { false, true, false })

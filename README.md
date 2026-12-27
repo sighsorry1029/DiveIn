@@ -37,7 +37,9 @@ For multiplayer, install DiveIn on the host or dedicated server and on each play
 
 ## Compatibility
 
-With supported versions of **Path of Valheiman**, DiveIn's equipment list applies without the *Combat in the Depths* node. If DiveIn doesn't recognize PoV's water-combat patches, PoV keeps its own rules.
+**Path of Valheiman:** To use DiveIn's equipment list without *Combat in the Depths*, have the host choose **Dive In** under **Settings → Compatibility → Dive In → Underwater combat**. In `treextr.pathofvalheiman.cfg`, this is `Dive In - Underwater combat = 2` under `[13. Compatibility]`.
+
+The default **PoV** (`0`) requires the node. **Both** (`1`) also lets DiveIn handle swimming equipment, but only **Dive In** marks the handoff on the node's tooltip. If the integration fails, PoV keeps its rules. Diving, Fast Swim and underwater visuals work independently.
 
 DiveIn cannot be loaded alongside **UnderTheSea**, **VikingsDoSwim**, or **WieldEquipmentWhileSwimming**. Disable those plugins in your profile to use DiveIn.
 

@@ -19,7 +19,7 @@ namespace ServerSyncModTemplate;
 public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
 {
     internal const string ModName = "DiveIn";
-    internal const string ModVersion = "1.3.3";
+    internal const string ModVersion = "1.3.4";
     internal const string Author = "sighsorry";
     private const string ModGUID = $"{Author}.{ModName}";
 
@@ -134,6 +134,8 @@ public partial class ServerSyncModTemplatePlugin : BaseUnityPlugin
         if (_isShuttingDown || !PathOfValheimanCompat.Installed || UnityEngine.Time.unscaledTime < _nextPovContractCheck) return;
         _nextPovContractCheck = UnityEngine.Time.unscaledTime + 1f;
         TryCleanup(PathOfValheimanCompat.Maintain, "Path of Valheiman contract/cleanup");
+        if (PathOfValheimanCompat.WaterCombatStatusChange(Game.instance != null && Player.m_localPlayer != null) is { } status)
+            ServerSyncModTemplateLogger.LogInfo(status);
     }
 
     private void Cleanup(bool saveConfig)

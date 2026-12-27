@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace ServerSyncModTemplate;
 
-// DiveIn owns the local swimmer's equipment policy. PoV's progression is never changed.
+// PoV can delegate the local swimmer's equipment policy to DiveIn. Progression is never changed.
 internal static class PathOfValheimanCompat
 {
     internal const string PluginGuid = "treextr.pathofvalheiman";
@@ -32,7 +32,12 @@ internal static class PathOfValheimanCompat
     private static readonly HashSet<MethodBase> ActivationWired = new();
     private static Harmony? _hooks;
     private static Patches[]? _checkedPatches;
-    private static bool _hideWired, _equipWired, _ready, _failed;
+    private static bool _hideWired, _equipWired, _failed;
+    // PoV's DiveInBridge saves, clears and restores this field by name. Keep it separate from hook health.
+    private static bool _ready;
+    private static MethodInfo? _sideOf;
+    private static readonly object[] SideArguments = { MainHookId + ".underwater-combat" };
+    private static (string? Choice, bool Active)? _lastStatus;
     private static bool HooksWired => _hideWired && _equipWired && ActivationWired.Count == 3;
     internal static bool AwaitingTranspilers => Installed && !_failed && !HooksWired;
 
@@ -91,6 +96,16 @@ internal static class PathOfValheimanCompat
         _originalHide = AccessTools.MethodDelegate<Func<bool, Character, bool>>(hide);
         _originalEquip = AccessTools.MethodDelegate<Func<bool, Character, ItemDrop.ItemData, bool>>(equip);
         _contracts = contracts;
+
+        // Optional, read-only diagnostics. Older PoV builds have WaterCombat but no compatibility menu.
+        try
+        {
+            MethodInfo? side = waterCombat.Assembly.GetType("Valheiman.Api.Compat")?.GetMethod("SideOf",
+                BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, null, new[] { typeof(string) }, null);
+            _sideOf = side != null && !side.ContainsGenericParameters && side.ReturnType.IsEnum
+                && side.ReturnType.FullName == "Valheiman.Api.CompatSide" ? side : null;
+        }
+        catch (Exception) { _sideOf = null; }
     }
 
     private static void ValidateActivation(List<CodeInstruction> code, MethodInfo enabled, int actorArgument)
@@ -127,7 +142,7 @@ internal static class PathOfValheimanCompat
             ValidatePatchSet(checkDiveIn: true);
             _ready = true;
             ServerSyncModTemplatePlugin.ServerSyncModTemplateLogger.LogInfo(
-                "Path of Valheiman integration enabled: DiveIn's water equipment list applies without Combat in the Depths.");
+                "Path of Valheiman water-combat hooks verified. The active rules are checked after joining a world.");
         }
         catch (Exception ex) { Fail(ex.Message); }
     }
@@ -225,6 +240,41 @@ internal static class PathOfValheimanCompat
         }
     }
 
+    // PoV applies its initial choice in Game.Start without raising Changed. Sample on the existing
+    // maintenance tick, even while PoV holds _ready false. The public API never grants a takeover.
+    internal static string? WaterCombatStatusChange(bool inWorld)
+    {
+        if (!inWorld || !Installed || _failed || !HooksWired)
+        {
+            _lastStatus = null;
+            return null;
+        }
+
+        string? choice = null;
+        if (_sideOf != null)
+        {
+            try
+            {
+                choice = _sideOf.Invoke(null, SideArguments)?.ToString() switch
+                {
+                    "PoV" => "PoV (0)",
+                    "Both" => "Both (1)",
+                    "Mod" => "Dive In (2)",
+                    _ => null
+                };
+            }
+            catch (Exception) { _sideOf = null; } // Do not break valid hooks or retry a broken API every second.
+        }
+
+        if (_lastStatus == (choice, _ready)) return null;
+        _lastStatus = (choice, _ready);
+        string rules = _ready
+            ? "DiveIn's equipment list applies without Combat in the Depths."
+            : "PoV requires Combat in the Depths. DiveIn's list cannot unlock equipment.";
+        string hint = !_ready && choice == "PoV (0)" ? " The host can select Dive In (2) in PoV's Compatibility settings." : "";
+        return $"Path of Valheiman: Underwater combat setting: {choice ?? "unknown"}. {rules}{hint}";
+    }
+
     internal static void Reset()
     {
         _ready = false;
@@ -234,6 +284,8 @@ internal static class PathOfValheimanCompat
         _enabled = null;
         _originalHide = null;
         _originalEquip = null;
+        _sideOf = null;
+        _lastStatus = null;
         _contracts = Array.Empty<(MethodInfo, MethodInfo, HarmonyPatchType)>();
         _checkedPatches = null;
         ActivationWired.Clear();
@@ -306,7 +358,7 @@ internal static class PathOfValheimanCompat
     private static bool ShouldHideForSwimming(bool swimming, Character actor)
     {
         bool restricted = IsLocal(actor) && actor.IsSwimming() && WaterEquipmentPatches.HasWaterRestrictedHandItem((Humanoid)actor);
-        if (_ready && IsLocal(actor)) return restricted;
+        if (_ready && !_failed && IsLocal(actor)) return restricted;
         try { return (_originalHide?.Invoke(swimming, actor) ?? swimming) || restricted; }
         catch (Exception ex) { Fail(ex.Message); return swimming || restricted; }
     }
